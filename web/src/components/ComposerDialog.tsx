@@ -1,0 +1,106 @@
+/**
+ * The Composer: describe a workflow in plain words, a local model drafts it, the validator's
+ * findings go back to the model until it is valid, and the result opens on the board.
+ */
+import { useState } from "react";
+import { api } from "../api.ts";
+import type { ComposeResult, Health } from "../types.ts";
+import { Dialog } from "./Dialog.tsx";
+
+/** Props for the dialog. */
+interface Props {
+  open: boolean;
+  health: Health | null;
+  onClose: () => void;
+  onCreated: (workflowId: string, result: ComposeResult) => void;
+}
+
+/** Starting points that exercise different step types. */
+const IDEAS = [
+  "When a webhook receives a support message, classify it as bug, billing or other. For bugs, draft a reply with AI and ask me to approve it before returning it.",
+  "Fetch the GitHub repo given in the input, then summarise its description and star count in two sentences.",
+  "Take a list of numbers from the input, compute the average with code, and branch on whether it is above 50.",
+];
+
+/** Composer modal. */
+export function ComposerDialog({ open, health, onClose, onCreated }: Props) {
+  const [text, setText] = useState("");
+  const [model, setModel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  /** Sends the description to the server and opens the result. */
+  const compose = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.compose(text, model || undefined);
+      if (!result.workflow) throw new Error("The server did not save the workflow");
+      onCreated(result.workflow.id, result);
+      setText("");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const models = health?.ai.models ?? [];
+  const offline = health !== null && !health.ai.reachable;
+
+  return (
+    <Dialog
+      open={open}
+      title="Describe a workflow"
+      onClose={() => !busy && onClose()}
+      wide
+      footer={
+        <>
+          <button className="btn btn-quiet" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" onClick={() => void compose()} disabled={busy || text.trim().length < 8 || offline}>
+            {busy ? "Drafting on your machine…" : "Draft workflow"}
+          </button>
+        </>
+      }
+    >
+      <p className="field-help">
+        A model running on this computer drafts the steps. StepBoard checks the draft, test-runs it on its sample input (live read-only requests included), and sends any problems back to the model, up to three times, before opening it on the board.
+      </p>
+      {offline && <p className="issue issue-error">No local model is reachable. Start Ollama (ollama serve) and pull a model, then try again.</p>}
+      <div className="field">
+        <label htmlFor="compose-text" className="field-label">
+          What should happen?
+        </label>
+        <textarea id="compose-text" className="input" rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder="When…, then…" disabled={busy} />
+      </div>
+      <div className="ideas">
+        {IDEAS.map((idea) => (
+          <button key={idea} className="idea" onClick={() => setText(idea)} disabled={busy}>
+            {idea}
+          </button>
+        ))}
+      </div>
+      {models.length > 1 && (
+        <div className="field">
+          <label htmlFor="compose-model" className="field-label">
+            Model
+          </label>
+          <select id="compose-model" className="input" value={model} onChange={(e) => setModel(e.target.value)} disabled={busy}>
+            <option value="">Default ({health?.ai.composerModel ?? health?.ai.defaultModel})</option>
+            {models.map((m) => (
+              <option key={m}>{m}</option>
+            ))}
+          </select>
+        </div>
+      )}
+      {busy && (
+        <p className="field-help" role="status">
+          A local model takes 10 to 60 seconds per draft, longer when a repair round is needed.
+        </p>
+      )}
+      {error && <p className="issue issue-error">{error}</p>}
+    </Dialog>
+  );
+}

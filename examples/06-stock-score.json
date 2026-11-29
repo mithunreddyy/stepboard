@@ -1,0 +1,98 @@
+{
+  "id": "wf_stock_score",
+  "name": "Stock score (child workflow)",
+  "description": "Fetches 3 months of daily prices for one NSE symbol from Yahoo Finance's public chart endpoint and computes return, volatility, drawdown and a risk-adjusted score.",
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Symbol",
+        "config": {
+          "kind": "manual",
+          "cron": "",
+          "sampleInput": {
+            "item": "RELIANCE.NS",
+            "index": 0
+          }
+        },
+        "position": {
+          "x": 80,
+          "y": 200
+        }
+      },
+      {
+        "id": "fetch",
+        "type": "http",
+        "name": "Daily prices",
+        "config": {
+          "method": "GET",
+          "url": "https://query1.finance.yahoo.com/v8/finance/chart/{{ encode(input.item) }}?range=3mo&interval=1d",
+          "headers": {},
+          "body": null,
+          "allowAnyStatus": false,
+          "cache": false
+        },
+        "position": {
+          "x": 380,
+          "y": 200
+        },
+        "retry": {
+          "attempts": 2,
+          "backoffMs": 1000
+        },
+        "onError": "continue"
+      },
+      {
+        "id": "score",
+        "type": "code",
+        "name": "Score it",
+        "config": {
+          "inputs": {
+            "symbol": "{{ input.item }}",
+            "chart": "{{ steps.fetch.body.chart.result[0] }}",
+            "error": "{{ steps.fetch.error.message }}"
+          },
+          "code": "// Daily closes for the last 3 months, gaps (holidays) removed.\nif (inputs.error || !inputs.chart) return { symbol: inputs.symbol, ok: false, error: inputs.error || \"No data returned\" };\nconst q = inputs.chart.indicators.quote[0];\nconst closes = q.close.filter((c) => c !== null);\nif (closes.length < 30) return { symbol: inputs.symbol, ok: false, error: \"Not enough price history\" };\nconst last = closes[closes.length - 1];\nconst ret3m = last / closes[0] - 1;\nconst ret1m = last / closes[Math.max(0, closes.length - 22)] - 1;\nconst daily = closes.slice(1).map((c, i) => c / closes[i] - 1);\nconst mean = daily.reduce((a, b) => a + b, 0) / daily.length;\nconst vol = Math.sqrt(daily.reduce((a, r) => a + (r - mean) ** 2, 0) / (daily.length - 1)) * Math.sqrt(252);\nlet peak = closes[0], maxDrawdown = 0;\nfor (const c of closes) { peak = Math.max(peak, c); maxDrawdown = Math.min(maxDrawdown, c / peak - 1); }\nreturn {\n  symbol: inputs.symbol, name: inputs.chart.meta.longName || inputs.chart.meta.shortName || inputs.symbol, ok: true,\n  price: Math.round(last * 100) / 100, currency: inputs.chart.meta.currency,\n  return1mPct: Math.round(ret1m * 1000) / 10, return3mPct: Math.round(ret3m * 1000) / 10,\n  volatilityPct: Math.round(vol * 1000) / 10, maxDrawdownPct: Math.round(maxDrawdown * 1000) / 10,\n  // Risk-adjusted momentum: 3-month return per unit of annualised volatility.\n  score: vol > 0 ? Math.round((ret3m / vol) * 1000) / 1000 : null,\n};",
+          "timeoutMs": 5000
+        },
+        "position": {
+          "x": 680,
+          "y": 200
+        }
+      },
+      {
+        "id": "result",
+        "type": "output",
+        "name": "Result",
+        "config": {
+          "value": "{{ steps.score }}"
+        },
+        "position": {
+          "x": 980,
+          "y": 200
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_fetch_out",
+        "source": "start",
+        "target": "fetch",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_fetch_score_out",
+        "source": "fetch",
+        "target": "score",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_score_result_out",
+        "source": "score",
+        "target": "result",
+        "sourceHandle": null
+      }
+    ]
+  }
+}

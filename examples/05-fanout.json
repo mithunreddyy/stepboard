@@ -1,0 +1,92 @@
+{
+  "id": "wf_fanout",
+  "name": "Brainstorm fan-out (map)",
+  "description": "The map step expands at run time into one child run per idea, in parallel, then a code step ranks the results.",
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Ideas",
+        "config": {
+          "kind": "manual",
+          "cron": "",
+          "sampleInput": {
+            "ideas": [
+              "a plant-watering reminder app",
+              "a budgeting tool for students",
+              "a recipe planner that uses leftovers"
+            ]
+          }
+        },
+        "position": {
+          "x": 80,
+          "y": 200
+        }
+      },
+      {
+        "id": "each",
+        "type": "map",
+        "name": "Tagline each idea",
+        "config": {
+          "items": "{{ input.ideas }}",
+          "workflowId": "wf_tagline",
+          "concurrency": 3,
+          "maxItems": 20
+        },
+        "position": {
+          "x": 380,
+          "y": 200
+        }
+      },
+      {
+        "id": "rank",
+        "type": "code",
+        "name": "Shortest first",
+        "config": {
+          "inputs": {
+            "rows": "{{ steps.each.results }}"
+          },
+          "code": "return inputs.rows\n  .filter(r => r && r.tagline)\n  .sort((a, b) => String(a.tagline).length - String(b.tagline).length);",
+          "timeoutMs": 5000
+        },
+        "position": {
+          "x": 680,
+          "y": 200
+        }
+      },
+      {
+        "id": "result",
+        "type": "output",
+        "name": "Result",
+        "config": {
+          "value": "{{ steps.rank }}"
+        },
+        "position": {
+          "x": 980,
+          "y": 200
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_each_out",
+        "source": "start",
+        "target": "each",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_each_rank_out",
+        "source": "each",
+        "target": "rank",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_rank_result_out",
+        "source": "rank",
+        "target": "result",
+        "sourceHandle": null
+      }
+    ]
+  }
+}

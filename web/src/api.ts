@@ -1,0 +1,87 @@
+/**
+ * Typed API client and the live event subscription.
+ */
+import type { Approval, CatalogStep, ComposeResult, Health, Insights, Json, RunDetail, RunEvent, RunSummary, WorkflowDetail, WorkflowGraph, WorkflowSummary } from "./types.ts";
+
+/** Error with the HTTP status, so callers can special-case 409 conflicts. */
+export class ApiError extends Error {
+  status: number;
+  /** Creates an error from a failed response. */
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** Sends a JSON request and returns the parsed body, throwing ApiError on non-2xx. */
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new ApiError(res.status, data.error ?? res.statusText);
+  return data as T;
+}
+
+/** All endpoints used by the board. */
+export const api = {
+  health: () => request<Health>("GET", "/api/health"),
+  steps: () => request<CatalogStep[]>("GET", "/api/steps"),
+  workflows: () => request<WorkflowSummary[]>("GET", "/api/workflows"),
+  workflow: (id: string) => request<WorkflowDetail>("GET", `/api/workflows/${id}`),
+  createWorkflow: (body: { name: string; description?: string; graph?: WorkflowGraph }) => request<WorkflowDetail>("POST", "/api/workflows", body),
+  updateWorkflow: (id: string, body: { name?: string; description?: string; graph?: WorkflowGraph; enabled?: boolean; expectedVersion?: number }) =>
+    request<WorkflowDetail>("PUT", `/api/workflows/${id}`, body),
+  deleteWorkflow: (id: string) => request<{ ok: true }>("DELETE", `/api/workflows/${id}`),
+  duplicateWorkflow: (id: string) => request<WorkflowDetail>("POST", `/api/workflows/${id}/duplicate`),
+  insights: (id: string) => request<Insights>("GET", `/api/workflows/${id}/insights`),
+  runs: (workflowId: string) => request<RunSummary[]>("GET", `/api/workflows/${workflowId}/runs`),
+  startRun: (workflowId: string, input: Json, useCache: boolean, model: string | null) => request<RunSummary>("POST", `/api/workflows/${workflowId}/runs`, { input, useCache, model }),
+  run: (id: string) => request<RunDetail>("GET", `/api/runs/${id}`),
+  cancelRun: (id: string) => request<{ ok: true }>("POST", `/api/runs/${id}/cancel`),
+  forkRun: (id: string, nodeId: string) => request<RunSummary & { seededSteps: string[] }>("POST", `/api/runs/${id}/fork`, { nodeId }),
+  decide: (runId: string, nodeId: string, decision: "approve" | "reject", comment: string) => request<{ ok: true }>("POST", `/api/runs/${runId}/approvals/${nodeId}`, { decision, comment }),
+  approvals: (status?: string) => request<Approval[]>("GET", `/api/approvals${status ? `?status=${status}` : ""}`),
+  compose: (description: string, model?: string) => request<ComposeResult>("POST", "/api/compose", { description, model, save: true }),
+  layout: (graph: WorkflowGraph) => request<WorkflowGraph>("POST", "/api/layout", { graph }),
+  clearCache: () => request<{ ok: true }>("DELETE", "/api/cache"),
+};
+
+/** Messages delivered by the live stream. `resync` means events may have been missed. */
+export type LiveMessage = { kind: "event"; event: RunEvent } | { kind: "run"; run: RunSummary } | { kind: "resync" };
+
+/**
+ * Subscribes to server-sent events (all runs) and returns a function that closes the stream.
+ * EventSource retries network drops by itself but gives up for good after an HTTP error (a dev
+ * proxy answers 502 while the server restarts), so a closed stream is reopened with backoff and
+ * listeners get `resync` to refetch whatever they show.
+ */
+export function subscribeLive(onMessage: (m: LiveMessage) => void): () => void {
+  let es: EventSource | null = null;
+  let stopped = false;
+  let delay = 1000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Opens one EventSource and wires its handlers. */
+  const connect = (isRetry: boolean) => {
+    es = new EventSource("/api/events");
+    es.onopen = () => {
+      delay = 1000;
+      if (isRetry) onMessage({ kind: "resync" });
+    };
+    es.onerror = () => {
+      if (stopped || !es || es.readyState !== EventSource.CLOSED) return;
+      timer = setTimeout(() => connect(true), delay);
+      delay = Math.min(delay * 2, 15_000);
+    };
+    es.addEventListener("run-event", (e) => onMessage({ kind: "event", event: JSON.parse((e as MessageEvent).data) as RunEvent }));
+    es.addEventListener("run", (e) => onMessage({ kind: "run", run: JSON.parse((e as MessageEvent).data) as RunSummary }));
+  };
+  connect(false);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    es?.close();
+  };
+}

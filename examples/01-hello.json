@@ -1,0 +1,135 @@
+{
+  "id": "wf_hello",
+  "name": "Hello, StepBoard",
+  "description": "No AI needed: templates, a code step, a branch and an output. Run it twice to watch the cache skip unchanged steps.",
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Start",
+        "config": {
+          "kind": "manual",
+          "cron": "",
+          "sampleInput": {
+            "name": "Ada",
+            "scores": [
+              72,
+              91,
+              85
+            ]
+          }
+        },
+        "position": {
+          "x": 80,
+          "y": 220
+        }
+      },
+      {
+        "id": "stats",
+        "type": "code",
+        "name": "Score stats",
+        "config": {
+          "inputs": {
+            "scores": "{{ input.scores }}"
+          },
+          "code": "const total = inputs.scores.reduce((a, b) => a + b, 0);\nconst avg = total / inputs.scores.length;\nconsole.log('average', avg);\nreturn { total, avg: Math.round(avg * 10) / 10, best: Math.max(...inputs.scores) };",
+          "timeoutMs": 5000
+        },
+        "position": {
+          "x": 380,
+          "y": 220
+        }
+      },
+      {
+        "id": "passed",
+        "type": "condition",
+        "name": "Average ≥ 80?",
+        "config": {
+          "test": "{{ steps.stats.avg >= 80 }}"
+        },
+        "position": {
+          "x": 680,
+          "y": 220
+        }
+      },
+      {
+        "id": "cheer",
+        "type": "transform",
+        "name": "Cheer",
+        "config": {
+          "value": "Well done {{ input.name }}, your average is {{ steps.stats.avg }}"
+        },
+        "position": {
+          "x": 980,
+          "y": 120
+        }
+      },
+      {
+        "id": "nudge",
+        "type": "transform",
+        "name": "Nudge",
+        "config": {
+          "value": "Keep going {{ input.name }}, best so far {{ steps.stats.best }}"
+        },
+        "position": {
+          "x": 980,
+          "y": 320
+        }
+      },
+      {
+        "id": "result",
+        "type": "output",
+        "name": "Result",
+        "config": {
+          "value": {
+            "message": "{{ steps.cheer ?? steps.nudge }}",
+            "stats": "{{ steps.stats }}"
+          }
+        },
+        "position": {
+          "x": 1280,
+          "y": 220
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_stats_out",
+        "source": "start",
+        "target": "stats",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_stats_passed_out",
+        "source": "stats",
+        "target": "passed",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_passed_cheer_true",
+        "source": "passed",
+        "target": "cheer",
+        "sourceHandle": "true"
+      },
+      {
+        "id": "e_passed_nudge_false",
+        "source": "passed",
+        "target": "nudge",
+        "sourceHandle": "false"
+      },
+      {
+        "id": "e_cheer_result_out",
+        "source": "cheer",
+        "target": "result",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_nudge_result_out",
+        "source": "nudge",
+        "target": "result",
+        "sourceHandle": null
+      }
+    ]
+  }
+}

@@ -1,0 +1,177 @@
+{
+  "id": "wf_nifty_rank",
+  "name": "NIFTY 50 momentum ranking",
+  "description": "Ranks NIFTY 50 stocks by 3-month return per unit of volatility, using free Yahoo Finance data, and has a local model summarise the table. Past performance only; not investment advice. Scheduled for 16:30 IST (11:00 UTC) on weekdays, after NSE closes.",
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Symbols",
+        "config": {
+          "kind": "schedule",
+          "cron": "0 11 * * 1-5",
+          "sampleInput": {
+            "symbols": [
+              "RELIANCE.NS",
+              "TCS.NS",
+              "HDFCBANK.NS",
+              "ICICIBANK.NS",
+              "INFY.NS",
+              "HINDUNILVR.NS",
+              "ITC.NS",
+              "SBIN.NS",
+              "BHARTIARTL.NS",
+              "KOTAKBANK.NS",
+              "LT.NS",
+              "AXISBANK.NS",
+              "BAJFINANCE.NS",
+              "ASIANPAINT.NS",
+              "MARUTI.NS",
+              "HCLTECH.NS",
+              "SUNPHARMA.NS",
+              "TITAN.NS",
+              "ULTRACEMCO.NS",
+              "WIPRO.NS",
+              "NESTLEIND.NS",
+              "ONGC.NS",
+              "NTPC.NS",
+              "POWERGRID.NS",
+              "M&M.NS",
+              "TATASTEEL.NS",
+              "JSWSTEEL.NS",
+              "ADANIENT.NS",
+              "ADANIPORTS.NS",
+              "COALINDIA.NS",
+              "BAJAJFINSV.NS",
+              "HDFCLIFE.NS",
+              "SBILIFE.NS",
+              "TECHM.NS",
+              "GRASIM.NS",
+              "CIPLA.NS",
+              "DRREDDY.NS",
+              "BRITANNIA.NS",
+              "EICHERMOT.NS",
+              "HEROMOTOCO.NS",
+              "APOLLOHOSP.NS",
+              "BPCL.NS",
+              "INDUSINDBK.NS",
+              "TATACONSUM.NS",
+              "BAJAJ-AUTO.NS",
+              "SHRIRAMFIN.NS",
+              "TRENT.NS",
+              "BEL.NS",
+              "HINDALCO.NS",
+              "ETERNAL.NS"
+            ],
+            "top": 10
+          }
+        },
+        "position": {
+          "x": 80,
+          "y": 220
+        }
+      },
+      {
+        "id": "each",
+        "type": "map",
+        "name": "Score every stock",
+        "config": {
+          "items": "{{ input.symbols }}",
+          "workflowId": "wf_stock_score",
+          "concurrency": 6,
+          "maxItems": 60
+        },
+        "position": {
+          "x": 380,
+          "y": 220
+        }
+      },
+      {
+        "id": "rank",
+        "type": "code",
+        "name": "Rank by score",
+        "config": {
+          "inputs": {
+            "rows": "{{ steps.each.results }}",
+            "top": "{{ default(input.top, 10) }}"
+          },
+          "code": "const ok = inputs.rows.filter((r) => r && r.ok && r.score !== null);\nconst skipped = inputs.rows.filter((r) => !r || !r.ok).map((r) => ({ symbol: r && r.symbol, reason: r && r.error }));\nconst ranked = ok.sort((a, b) => b.score - a.score).map((r, i) => ({ rank: i + 1, ...r }));\nreturn { analysed: ok.length, top: ranked.slice(0, inputs.top), bottom: ranked.slice(-3).reverse(), skipped };",
+          "timeoutMs": 5000
+        },
+        "position": {
+          "x": 680,
+          "y": 220
+        }
+      },
+      {
+        "id": "summary",
+        "type": "llm",
+        "name": "Summarise",
+        "config": {
+          "prompt": "Here are NIFTY 50 stocks ranked by 3-month return divided by annualised volatility (higher is better), from public price data:\n{{ json(steps.rank.top) }}\n\nWrite 3 short factual bullet points describing what the table shows (leaders, sectors, how volatile they were). Do not recommend buying or selling anything. End with: Past performance does not predict future returns; this is not investment advice.",
+          "system": "You describe data plainly and never give financial advice.",
+          "json": false,
+          "model": "",
+          "temperature": 0.2,
+          "cache": false
+        },
+        "position": {
+          "x": 980,
+          "y": 220
+        },
+        "retry": {
+          "attempts": 1,
+          "backoffMs": 1000
+        },
+        "onError": "continue"
+      },
+      {
+        "id": "result",
+        "type": "output",
+        "name": "Result",
+        "config": {
+          "value": {
+            "method": "Score = 3-month price return / annualised volatility of daily returns. Data: Yahoo Finance public chart endpoint, daily closes.",
+            "analysed": "{{ steps.rank.analysed }}",
+            "top": "{{ steps.rank.top }}",
+            "weakest": "{{ steps.rank.bottom }}",
+            "skipped": "{{ steps.rank.skipped }}",
+            "summary": "{{ steps.summary.text ?? steps.summary.error.message }}",
+            "disclaimer": "Past performance only. Not investment advice."
+          }
+        },
+        "position": {
+          "x": 1280,
+          "y": 220
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_each_out",
+        "source": "start",
+        "target": "each",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_each_rank_out",
+        "source": "each",
+        "target": "rank",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_rank_summary_out",
+        "source": "rank",
+        "target": "summary",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_summary_result_out",
+        "source": "summary",
+        "target": "result",
+        "sourceHandle": null
+      }
+    ]
+  }
+}

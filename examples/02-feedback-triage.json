@@ -1,0 +1,178 @@
+{
+  "id": "wf_triage",
+  "name": "Feedback triage (AI + approval)",
+  "description": "A local model routes feedback, drafts a reply for bug reports, and a human approves it before it is 'sent'. Try POST /hooks/wf_triage.",
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Feedback received",
+        "config": {
+          "kind": "webhook",
+          "cron": "",
+          "sampleInput": {
+            "body": {
+              "text": "The export button crashes the app every time I click it.",
+              "email": "sam@example.com"
+            }
+          }
+        },
+        "position": {
+          "x": 80,
+          "y": 240
+        }
+      },
+      {
+        "id": "route",
+        "type": "ai_route",
+        "name": "Classify",
+        "config": {
+          "text": "{{ input.body.text }}",
+          "branches": [
+            {
+              "name": "bug",
+              "description": "Something is broken or crashes"
+            },
+            {
+              "name": "billing",
+              "description": "Payments, invoices, refunds"
+            },
+            {
+              "name": "praise",
+              "description": "Positive feedback"
+            },
+            {
+              "name": "other",
+              "description": "Anything else"
+            }
+          ],
+          "model": "",
+          "cache": true
+        },
+        "position": {
+          "x": 380,
+          "y": 240
+        }
+      },
+      {
+        "id": "draft",
+        "type": "llm",
+        "name": "Draft reply",
+        "config": {
+          "prompt": "Write a short, warm reply (max 3 sentences) to this bug report. Promise a fix, no specific dates.\n\nReport: {{ input.body.text }}",
+          "system": "You are a concise support engineer.",
+          "json": false,
+          "model": "",
+          "temperature": 0.3,
+          "cache": false
+        },
+        "position": {
+          "x": 680,
+          "y": 120
+        }
+      },
+      {
+        "id": "review",
+        "type": "approval",
+        "name": "Approve reply",
+        "config": {
+          "message": "Send this reply to {{ input.body.email }}?",
+          "details": {
+            "reply": "{{ steps.draft.text }}",
+            "report": "{{ input.body.text }}"
+          }
+        },
+        "position": {
+          "x": 980,
+          "y": 120
+        }
+      },
+      {
+        "id": "thanks",
+        "type": "transform",
+        "name": "Auto thank-you",
+        "config": {
+          "value": "Thanks for the feedback. We logged it as {{ steps.route.branch }}."
+        },
+        "position": {
+          "x": 680,
+          "y": 360
+        }
+      },
+      {
+        "id": "result",
+        "type": "output",
+        "name": "Result",
+        "config": {
+          "value": {
+            "category": "{{ steps.route.branch }}",
+            "why": "{{ steps.route.reason }}",
+            "reply": "{{ steps.review.decision == 'approve' ? steps.draft.text : (steps.route.branch == 'bug' ? 'Draft rejected by reviewer: ' + steps.review.comment : steps.thanks) }}",
+            "reviewed": "{{ steps.review != null }}"
+          }
+        },
+        "position": {
+          "x": 1280,
+          "y": 240
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_route_out",
+        "source": "start",
+        "target": "route",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_route_draft_bug",
+        "source": "route",
+        "target": "draft",
+        "sourceHandle": "bug"
+      },
+      {
+        "id": "e_draft_review_out",
+        "source": "draft",
+        "target": "review",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_review_result_approve",
+        "source": "review",
+        "target": "result",
+        "sourceHandle": "approve"
+      },
+      {
+        "id": "e_route_thanks_billing",
+        "source": "route",
+        "target": "thanks",
+        "sourceHandle": "billing"
+      },
+      {
+        "id": "e_route_thanks_praise",
+        "source": "route",
+        "target": "thanks",
+        "sourceHandle": "praise"
+      },
+      {
+        "id": "e_route_thanks_other",
+        "source": "route",
+        "target": "thanks",
+        "sourceHandle": "other"
+      },
+      {
+        "id": "e_thanks_result_out",
+        "source": "thanks",
+        "target": "result",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_review_result_reject",
+        "source": "review",
+        "target": "result",
+        "sourceHandle": "reject"
+      }
+    ]
+  }
+}

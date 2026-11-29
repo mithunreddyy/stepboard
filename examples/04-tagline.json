@@ -1,0 +1,77 @@
+{
+  "id": "wf_tagline",
+  "name": "Tagline (child workflow)",
+  "description": "Used by the fan-out example: turns one product idea into a tagline with JSON output.",
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Item",
+        "config": {
+          "kind": "manual",
+          "cron": "",
+          "sampleInput": {
+            "item": "a plant-watering reminder app",
+            "index": 0
+          }
+        },
+        "position": {
+          "x": 80,
+          "y": 200
+        }
+      },
+      {
+        "id": "idea",
+        "type": "llm",
+        "name": "Tagline",
+        "config": {
+          "prompt": "Give a catchy tagline (max 8 words) and a one-word mood for: {{ input.item }}. JSON keys: tagline, mood.",
+          "system": "",
+          "json": true,
+          "model": "",
+          "temperature": 0.7,
+          "cache": true
+        },
+        "position": {
+          "x": 380,
+          "y": 200
+        },
+        "retry": {
+          "attempts": 2,
+          "backoffMs": 500
+        }
+      },
+      {
+        "id": "result",
+        "type": "output",
+        "name": "Result",
+        "config": {
+          "value": {
+            "item": "{{ input.item }}",
+            "tagline": "{{ steps.idea.data.tagline }}",
+            "mood": "{{ steps.idea.data.mood }}"
+          }
+        },
+        "position": {
+          "x": 680,
+          "y": 200
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_idea_out",
+        "source": "start",
+        "target": "idea",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_idea_result_out",
+        "source": "idea",
+        "target": "result",
+        "sourceHandle": null
+      }
+    ]
+  }
+}

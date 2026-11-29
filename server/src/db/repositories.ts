@@ -1,0 +1,364 @@
+/**
+ * Thin repositories over SQLite. Each owns one table and converts rows ↔ domain objects.
+ * JSON columns are serialised here so the rest of the code only sees typed values.
+ */
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type { CachedResult, StepCache } from "../engine/cache.ts";
+import type { Json, RunEvent, RunStatus, Workflow, WorkflowGraph } from "../engine/types.ts";
+
+/** Current time as ISO text. */
+const now = () => new Date().toISOString();
+
+/** Parses a JSON column, tolerating NULL. */
+function parse<T>(text: unknown, fallback: T): T {
+  if (typeof text !== "string") return fallback;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Raw row of the workflows table. */
+interface WorkflowRow {
+  id: string;
+  name: string;
+  description: string;
+  graph: string;
+  version: number;
+  enabled: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Converts a workflows row into a Workflow. */
+function toWorkflow(r: WorkflowRow): Workflow {
+  return {
+    id: r.id,
+    name: r.name,
+    description: r.description,
+    graph: parse<WorkflowGraph>(r.graph, { nodes: [], edges: [] }),
+    version: r.version,
+    enabled: !!r.enabled,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+/** CRUD for workflows. Saving bumps `version`; optimistic concurrency via `expectedVersion`. */
+export class WorkflowRepo {
+  private db: DatabaseSync;
+  /** Uses the app's single node:sqlite connection; calls are synchronous, so no pool is needed. */
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  /** All workflows, most recently edited first. */
+  list(): Workflow[] {
+    return (this.db.prepare("SELECT * FROM workflows ORDER BY updated_at DESC").all() as unknown as WorkflowRow[]).map(toWorkflow);
+  }
+
+  /** Returns undefined rather than throwing, so callers decide between a 404 and a fallback. */
+  get(id: string): Workflow | undefined {
+    const r = this.db.prepare("SELECT * FROM workflows WHERE id = ?").get(id) as unknown as WorkflowRow | undefined;
+    return r ? toWorkflow(r) : undefined;
+  }
+
+  /** Generates a short wf_ id unless one is given; examples use fixed ids so map steps can reference them. */
+  create(data: { name: string; description?: string; graph: WorkflowGraph; id?: string }): Workflow {
+    const id = data.id ?? `wf_${randomUUID().slice(0, 8)}`;
+    const t = now();
+    this.db.prepare("INSERT INTO workflows (id, name, description, graph, version, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1, ?, ?)").run(id, data.name, data.description ?? "", JSON.stringify(data.graph), t, t);
+    return this.get(id)!;
+  }
+
+  /**
+   * Updates fields. If `expectedVersion` is given and differs from the stored version the save
+   * is rejected, so two editors (e.g. a person and the Composer) cannot silently overwrite.
+   */
+  update(id: string, patch: { name?: string; description?: string; graph?: WorkflowGraph; enabled?: boolean }, expectedVersion?: number): Workflow {
+    const cur = this.get(id);
+    if (!cur) throw new NotFoundError(`Workflow ${id} not found`);
+    if (expectedVersion !== undefined && expectedVersion !== cur.version) throw new ConflictError(`Workflow was changed elsewhere (version ${cur.version}, you had ${expectedVersion})`);
+    const next = { ...cur, ...patch };
+    const bump = patch.graph !== undefined ? 1 : 0;
+    this.db
+      .prepare("UPDATE workflows SET name = ?, description = ?, graph = ?, enabled = ?, version = version + ?, updated_at = ? WHERE id = ?")
+      .run(next.name, next.description, JSON.stringify(next.graph), next.enabled ? 1 : 0, bump, now(), id);
+    return this.get(id)!;
+  }
+
+  /** Deletes a workflow and its runs, events, stats and approvals. */
+  delete(id: string): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("DELETE FROM run_events WHERE run_id IN (SELECT id FROM runs WHERE workflow_id = ?)").run(id);
+      this.db.prepare("DELETE FROM runs WHERE workflow_id = ?").run(id);
+      this.db.prepare("DELETE FROM approvals WHERE workflow_id = ?").run(id);
+      this.db.prepare("DELETE FROM step_stats WHERE workflow_id = ?").run(id);
+      this.db.prepare("DELETE FROM workflows WHERE id = ?").run(id);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+}
+
+/** A stored run (without its events). */
+export interface RunRecord {
+  id: string;
+  workflowId: string;
+  workflowVersion: number;
+  graph: WorkflowGraph;
+  status: RunStatus;
+  trigger: string;
+  input: Json;
+  output: Json;
+  error: string | null;
+  parentRunId: string | null;
+  forkedFrom: { runId: string; nodeId: string } | null;
+  useCache: boolean;
+  /** Model for AI steps that don't name one; null means the provider's default. */
+  model: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+/** Converts a runs row. */
+function toRun(r: Record<string, unknown>): RunRecord {
+  return {
+    id: r.id as string,
+    workflowId: r.workflow_id as string,
+    workflowVersion: r.workflow_version as number,
+    graph: parse(r.graph, { nodes: [], edges: [] }),
+    status: r.status as RunStatus,
+    trigger: r.trigger as string,
+    input: parse<Json>(r.input, null),
+    output: parse<Json>(r.output, null),
+    error: (r.error as string | null) ?? null,
+    parentRunId: (r.parent_run_id as string | null) ?? null,
+    forkedFrom: parse(r.forked_from, null),
+    useCache: !!r.use_cache,
+    model: (r.model as string | null) ?? null,
+    startedAt: r.started_at as string,
+    finishedAt: (r.finished_at as string | null) ?? null,
+  };
+}
+
+/** Runs and their append-only event journal. */
+export class RunRepo {
+  private db: DatabaseSync;
+  /** Shares the same connection as WorkflowRepo. */
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  /** Inserts a run in `queued` state. */
+  create(r: Omit<RunRecord, "status" | "output" | "error" | "startedAt" | "finishedAt">): RunRecord {
+    this.db
+      .prepare("INSERT INTO runs (id, workflow_id, workflow_version, graph, status, trigger, input, parent_run_id, forked_from, use_cache, model, started_at) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)")
+      .run(r.id, r.workflowId, r.workflowVersion, JSON.stringify(r.graph), r.trigger, JSON.stringify(r.input), r.parentRunId, r.forkedFrom ? JSON.stringify(r.forkedFrom) : null, r.useCache ? 1 : 0, r.model, now());
+    return this.get(r.id)!;
+  }
+
+  /** Returns undefined rather than throwing, like WorkflowRepo.get. */
+  get(id: string): RunRecord | undefined {
+    const r = this.db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    return r ? toRun(r) : undefined;
+  }
+
+  /** Recent runs of a workflow (graph omitted for size). */
+  listForWorkflow(workflowId: string, limit = 50): Omit<RunRecord, "graph">[] {
+    const rows = this.db.prepare("SELECT * FROM runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?").all(workflowId, limit) as Record<string, unknown>[];
+    return rows.map((r) => {
+      const { graph: _g, ...rest } = toRun(r);
+      return rest;
+    });
+  }
+
+  /** Runs currently in one of the given states (used for crash recovery). */
+  listByStatus(statuses: RunStatus[]): RunRecord[] {
+    const q = `SELECT * FROM runs WHERE status IN (${statuses.map(() => "?").join(",")})`;
+    return (this.db.prepare(q).all(...statuses) as Record<string, unknown>[]).map(toRun);
+  }
+
+  /** Updates status; terminal states also store output/error and the finish time. */
+  setStatus(id: string, status: RunStatus, result?: { output?: Json; error?: string | null }): void {
+    const terminal = !["queued", "running", "waiting"].includes(status);
+    this.db
+      .prepare("UPDATE runs SET status = ?, output = COALESCE(?, output), error = COALESCE(?, error), finished_at = CASE WHEN ? THEN ? ELSE finished_at END WHERE id = ?")
+      .run(status, result?.output !== undefined ? JSON.stringify(result.output) : null, result?.error ?? null, terminal ? 1 : 0, now(), id);
+  }
+
+  /** Written synchronously before the event is broadcast, so the journal is never behind the board. */
+  appendEvent(e: RunEvent): void {
+    this.db.prepare("INSERT INTO run_events (run_id, seq, ts, type, node_id, data) VALUES (?, ?, ?, ?, ?, ?)").run(e.runId, e.seq, e.ts, e.type, e.nodeId ?? null, e.data ? JSON.stringify(e.data) : null);
+  }
+
+  /** Journal of a run in order, optionally only events after `afterSeq`. */
+  events(runId: string, afterSeq = 0): RunEvent[] {
+    const rows = this.db.prepare("SELECT * FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq").all(runId, afterSeq) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      runId: r.run_id as string,
+      seq: r.seq as number,
+      ts: r.ts as string,
+      type: r.type as RunEvent["type"],
+      ...(r.node_id ? { nodeId: r.node_id as string } : {}),
+      ...(r.data ? { data: parse(r.data, {}) } : {}),
+    }));
+  }
+
+  /** Highest sequence number in a run's journal (0 if empty). */
+  lastSeq(runId: string): number {
+    const r = this.db.prepare("SELECT MAX(seq) AS s FROM run_events WHERE run_id = ?").get(runId) as { s: number | null };
+    return r.s ?? 0;
+  }
+}
+
+/** SQLite-backed memo cache, with a hit counter for the insights panel. */
+export class SqliteStepCache implements StepCache {
+  private db: DatabaseSync;
+  /** Shares the same connection as WorkflowRepo. */
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  /** Looks up a result and counts the hit. */
+  get(key: string): CachedResult | undefined {
+    const r = this.db.prepare("SELECT result FROM step_cache WHERE key = ?").get(key) as { result: string } | undefined;
+    if (!r) return undefined;
+    this.db.prepare("UPDATE step_cache SET hits = hits + 1 WHERE key = ?").run(key);
+    return parse<CachedResult>(r.result, { output: null });
+  }
+
+  /** Stores (or replaces) a result. */
+  set(key: string, value: CachedResult): void {
+    this.db.prepare("INSERT OR REPLACE INTO step_cache (key, result, created_at, hits) VALUES (?, ?, ?, 0)").run(key, JSON.stringify(value), now());
+  }
+
+  /** Totals for the insights panel. */
+  stats(): { entries: number; hits: number } {
+    const r = this.db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(hits), 0) AS h FROM step_cache").get() as { n: number; h: number };
+    return { entries: r.n, hits: r.h };
+  }
+
+  /** Empties the cache; the next run recomputes every pure step. */
+  clear(): void {
+    this.db.exec("DELETE FROM step_cache");
+  }
+}
+
+/**
+ * Learned step durations as an exponentially weighted moving average:
+ *   ewma' = α·sample + (1−α)·ewma,  α = 0.3
+ * Recent runs dominate, but a single outlier does not swing the scheduler's ranking.
+ */
+export class StatsRepo {
+  private db: DatabaseSync;
+  static readonly ALPHA = 0.3;
+  /** Shares the same connection as WorkflowRepo. */
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  /** Folds one duration sample into the moving average. */
+  record(workflowId: string, nodeId: string, ms: number): void {
+    const cur = this.db.prepare("SELECT ewma_ms, samples FROM step_stats WHERE workflow_id = ? AND node_id = ?").get(workflowId, nodeId) as { ewma_ms: number; samples: number } | undefined;
+    const ewma = cur ? StatsRepo.ALPHA * ms + (1 - StatsRepo.ALPHA) * cur.ewma_ms : ms;
+    this.db.prepare("INSERT OR REPLACE INTO step_stats (workflow_id, node_id, ewma_ms, samples) VALUES (?, ?, ?, ?)").run(workflowId, nodeId, ewma, (cur?.samples ?? 0) + 1);
+  }
+
+  /** All averages for a workflow, keyed by node id. */
+  forWorkflow(workflowId: string): Map<string, { ewmaMs: number; samples: number }> {
+    const rows = this.db.prepare("SELECT node_id, ewma_ms, samples FROM step_stats WHERE workflow_id = ?").all(workflowId) as { node_id: string; ewma_ms: number; samples: number }[];
+    return new Map(rows.map((r) => [r.node_id, { ewmaMs: r.ewma_ms, samples: r.samples }]));
+  }
+}
+
+/** A pending or decided approval request. */
+export interface ApprovalRecord {
+  runId: string;
+  nodeId: string;
+  workflowId: string;
+  message: string;
+  details: Json;
+  status: "pending" | "decided" | "cancelled";
+  decision: "approve" | "reject" | null;
+  comment: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+/** Approval requests (the inbox). */
+export class ApprovalRepo {
+  private db: DatabaseSync;
+  /** Shares the same connection as WorkflowRepo. */
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  /** Opens (or re-opens after recovery) a pending request. */
+  open(a: { runId: string; nodeId: string; workflowId: string; message: string; details: Json }): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO approvals (run_id, node_id, workflow_id, message, details, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)")
+      .run(a.runId, a.nodeId, a.workflowId, a.message, JSON.stringify(a.details), now());
+  }
+
+  /**
+   * Records a decision. Returns false if the request was not pending. The first decision wins
+   * and later clicks are ignored.
+   */
+  decide(runId: string, nodeId: string, decision: "approve" | "reject", comment: string): boolean {
+    const res = this.db
+      .prepare("UPDATE approvals SET status = 'decided', decision = ?, comment = ?, decided_at = ? WHERE run_id = ? AND node_id = ? AND status = 'pending'")
+      .run(decision, comment, now(), runId, nodeId);
+    return Number(res.changes) > 0;
+  }
+
+  /** Marks every pending request of a run as cancelled. */
+  cancelRun(runId: string): void {
+    this.db.prepare("UPDATE approvals SET status = 'cancelled' WHERE run_id = ? AND status = 'pending'").run(runId);
+  }
+
+  /** Lists requests, newest first. */
+  list(status?: ApprovalRecord["status"]): ApprovalRecord[] {
+    const rows = (status
+      ? this.db.prepare("SELECT * FROM approvals WHERE status = ? ORDER BY created_at DESC").all(status)
+      : this.db.prepare("SELECT * FROM approvals ORDER BY created_at DESC LIMIT 100").all()) as Record<string, unknown>[];
+    return rows.map(toApproval);
+  }
+
+  /** Returns undefined when the run never reached that approval. */
+  get(runId: string, nodeId: string): ApprovalRecord | undefined {
+    const r = this.db.prepare("SELECT * FROM approvals WHERE run_id = ? AND node_id = ?").get(runId, nodeId) as Record<string, unknown> | undefined;
+    return r ? toApproval(r) : undefined;
+  }
+}
+
+/** Converts an approvals row. */
+function toApproval(r: Record<string, unknown>): ApprovalRecord {
+  return {
+      runId: r.run_id as string,
+      nodeId: r.node_id as string,
+      workflowId: r.workflow_id as string,
+      message: r.message as string,
+      details: parse<Json>(r.details, null),
+      status: r.status as ApprovalRecord["status"],
+      decision: (r.decision as ApprovalRecord["decision"]) ?? null,
+      comment: (r.comment as string | null) ?? null,
+      createdAt: r.created_at as string,
+      decidedAt: (r.decided_at as string | null) ?? null,
+  };
+}
+
+/** Raised when a resource does not exist (maps to HTTP 404). */
+export class NotFoundError extends Error {
+  status = 404;
+}
+
+/** Raised on optimistic-concurrency conflicts (maps to HTTP 409). */
+export class ConflictError extends Error {
+  status = 409;
+}

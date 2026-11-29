@@ -1,0 +1,158 @@
+{
+  "id": "wf_digest",
+  "name": "GitHub repo digest",
+  "description": "Two HTTP calls run in parallel, a code step merges them and a local model writes a digest. The critical path is highlighted on the board.",
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Start",
+        "config": {
+          "kind": "manual",
+          "cron": "0 9 * * 1",
+          "sampleInput": {
+            "repo": "oomol-lab/open-flow"
+          }
+        },
+        "position": {
+          "x": 80,
+          "y": 220
+        }
+      },
+      {
+        "id": "repo",
+        "type": "http",
+        "name": "Repo info",
+        "config": {
+          "method": "GET",
+          "url": "https://api.github.com/repos/{{ input.repo }}",
+          "headers": {
+            "accept": "application/vnd.github+json"
+          },
+          "body": null,
+          "allowAnyStatus": false,
+          "cache": true
+        },
+        "position": {
+          "x": 380,
+          "y": 120
+        },
+        "retry": {
+          "attempts": 2,
+          "backoffMs": 1000
+        }
+      },
+      {
+        "id": "commits",
+        "type": "http",
+        "name": "Recent commits",
+        "config": {
+          "method": "GET",
+          "url": "https://api.github.com/repos/{{ input.repo }}/commits?per_page=8",
+          "headers": {
+            "accept": "application/vnd.github+json"
+          },
+          "body": null,
+          "allowAnyStatus": false,
+          "cache": true
+        },
+        "position": {
+          "x": 380,
+          "y": 320
+        },
+        "retry": {
+          "attempts": 2,
+          "backoffMs": 1000
+        }
+      },
+      {
+        "id": "merge",
+        "type": "code",
+        "name": "Merge facts",
+        "config": {
+          "inputs": {
+            "repo": "{{ steps.repo.body }}",
+            "commits": "{{ steps.commits.body }}"
+          },
+          "code": "return {\n  name: inputs.repo.full_name,\n  stars: inputs.repo.stargazers_count,\n  language: inputs.repo.language,\n  about: inputs.repo.description,\n  commits: inputs.commits.map(c => c.commit.message.split('\\n')[0])\n};",
+          "timeoutMs": 5000
+        },
+        "position": {
+          "x": 680,
+          "y": 220
+        }
+      },
+      {
+        "id": "write",
+        "type": "llm",
+        "name": "Write digest",
+        "config": {
+          "prompt": "Write a 4-bullet weekly digest for {{ steps.merge.name }} ({{ steps.merge.stars }} stars, {{ steps.merge.language }}): {{ steps.merge.about }}\n\nRecent commits:\n{{ join(steps.merge.commits, '\\n') }}",
+          "system": "You write crisp engineering digests. Bullets only.",
+          "json": false,
+          "model": "",
+          "temperature": 0.2,
+          "cache": true
+        },
+        "position": {
+          "x": 980,
+          "y": 220
+        }
+      },
+      {
+        "id": "result",
+        "type": "output",
+        "name": "Result",
+        "config": {
+          "value": {
+            "repo": "{{ steps.merge.name }}",
+            "digest": "{{ steps.write.text }}"
+          }
+        },
+        "position": {
+          "x": 1280,
+          "y": 220
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_repo_out",
+        "source": "start",
+        "target": "repo",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_start_commits_out",
+        "source": "start",
+        "target": "commits",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_repo_merge_out",
+        "source": "repo",
+        "target": "merge",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_commits_merge_out",
+        "source": "commits",
+        "target": "merge",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_merge_write_out",
+        "source": "merge",
+        "target": "write",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_write_result_out",
+        "source": "write",
+        "target": "result",
+        "sourceHandle": null
+      }
+    ]
+  }
+}
