@@ -75,6 +75,18 @@ const MIGRATIONS: string[] = [
   `,
   // 2: the model chosen for AI steps when a run was started (NULL = provider default).
   `ALTER TABLE runs ADD COLUMN model TEXT;`,
+  // 3: secrets, trigger cursors, and per-workflow webhook secrets.
+  `
+  CREATE TABLE secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE trigger_state (workflow_id TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workflow_id, kind));
+  ALTER TABLE workflows ADD COLUMN hook_secret TEXT;
+  `,
+  // 4: workflow memory (Remember step) and identities already passed on by Only new items.
+  `
+  CREATE TABLE workflow_memory (workflow_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workflow_id, key));
+  CREATE TABLE seen_items (workflow_id TEXT NOT NULL, step_id TEXT NOT NULL, identity TEXT NOT NULL, seen_at TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (workflow_id, step_id, identity));
+  CREATE INDEX seen_items_newest ON seen_items (workflow_id, step_id, seq DESC);
+  `,
 ];
 
 /** Opens (creating if needed) the database file and brings the schema up to date. */

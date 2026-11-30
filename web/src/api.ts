@@ -1,7 +1,7 @@
 /**
  * Typed API client and the live event subscription.
  */
-import type { Approval, CatalogStep, ComposeResult, Health, Insights, Json, RunDetail, RunEvent, RunSummary, WorkflowDetail, WorkflowGraph, WorkflowSummary } from "./types.ts";
+import type { Approval, CatalogStep, ComposeResult, Health, Insights, Json, RunDetail, RunEvent, Report, RunSummary, SecretSummary, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowMemory, WorkflowSummary } from "./types.ts";
 
 /** Error with the HTTP status, so callers can special-case 409 conflicts. */
 export class ApiError extends Error {
@@ -43,9 +43,20 @@ export const api = {
   cancelRun: (id: string) => request<{ ok: true }>("POST", `/api/runs/${id}/cancel`),
   forkRun: (id: string, nodeId: string) => request<RunSummary & { seededSteps: string[] }>("POST", `/api/runs/${id}/fork`, { nodeId }),
   decide: (runId: string, nodeId: string, decision: "approve" | "reject", comment: string) => request<{ ok: true }>("POST", `/api/runs/${runId}/approvals/${nodeId}`, { decision, comment }),
+  report: (runId: string) => request<Report>("GET", `/api/runs/${runId}/report`),
+  triggerStatus: (workflowId: string) => request<TriggerStatus>("GET", `/api/workflows/${workflowId}/trigger`),
+  hookSecret: (workflowId: string) => request<{ exists: boolean }>("GET", `/api/workflows/${workflowId}/hook-secret`),
+  createHookSecret: (workflowId: string) => request<{ url: string }>("POST", `/api/workflows/${workflowId}/hook-secret`),
+  deleteHookSecret: (workflowId: string) => request<{ removed: true }>("DELETE", `/api/workflows/${workflowId}/hook-secret`),
+  secrets: () => request<SecretSummary[]>("GET", "/api/secrets"),
+  putSecret: (name: string, value: string) => request<SecretSummary>("PUT", `/api/secrets/${encodeURIComponent(name)}`, { value }),
+  deleteSecret: (name: string) => request<{ deleted: true }>("DELETE", `/api/secrets/${encodeURIComponent(name)}`),
   approvals: (status?: string) => request<Approval[]>("GET", `/api/approvals${status ? `?status=${status}` : ""}`),
   compose: (description: string, model?: string) => request<ComposeResult>("POST", "/api/compose", { description, model, save: true }),
   layout: (graph: WorkflowGraph) => request<WorkflowGraph>("POST", "/api/layout", { graph }),
+  memory: (workflowId: string) => request<WorkflowMemory>("GET", `/api/workflows/${workflowId}/memory`),
+  forgetMemory: (workflowId: string, key: string) => request<{ ok: true }>("DELETE", `/api/workflows/${workflowId}/memory/${encodeURIComponent(key)}`),
+  forgetSeen: (workflowId: string, stepId: string) => request<{ ok: true }>("DELETE", `/api/workflows/${workflowId}/seen/${encodeURIComponent(stepId)}`),
   clearCache: () => request<{ ok: true }>("DELETE", "/api/cache"),
 };
 

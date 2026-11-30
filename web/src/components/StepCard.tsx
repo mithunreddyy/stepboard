@@ -6,7 +6,8 @@ import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { createContext, memo, useContext } from "react";
 import { handlesFor, type StepFlowNode } from "../lib/graph.ts";
 import { formatMs, type StepView } from "../lib/run-state.ts";
-import type { CatalogStep, Issue } from "../types.ts";
+import type { CatalogStep, Issue, TriggerStatus } from "../types.ts";
+import { triggerSentence } from "./TriggerStatus.tsx";
 
 /** Everything the cards need besides their own step data. */
 export interface BoardOverlay {
@@ -16,10 +17,12 @@ export interface BoardOverlay {
   critical: Set<string>;
   showCritical: boolean;
   weights: Map<string, number>;
+  trigger: TriggerStatus | null;
+  workflowId: string;
 }
 
 /** Context carrying the overlay to every card. */
-export const BoardContext = createContext<BoardOverlay>({ catalog: new Map(), steps: null, issues: [], critical: new Set(), showCritical: false, weights: new Map() });
+export const BoardContext = createContext<BoardOverlay>({ catalog: new Map(), steps: null, issues: [], critical: new Set(), showCritical: false, weights: new Map(), trigger: null, workflowId: "" });
 
 /** Short status text shown in the card footer during or after a run. */
 function statusLabel(v: StepView): string {
@@ -64,6 +67,14 @@ function StepCardInner({ data, selected }: NodeProps<StepFlowNode>) {
       </div>
       <div className="step-name">{step.name}</div>
       <code className="step-id">steps.{step.id}</code>
+      {step.type === "trigger" && (() => {
+        const line = triggerSentence(overlay.trigger, step.config, overlay.workflowId);
+        return (
+          <p className={`trigger-line ${overlay.trigger?.lastError ? "is-error" : ""}`} title={line}>
+            {line}
+          </p>
+        );
+      })()}
       {view && view.status !== "pending" && (
         <div className={`step-status status-${view.status}`}>
           <span className="status-dot" aria-hidden />

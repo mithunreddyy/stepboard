@@ -19,9 +19,11 @@ import type { AiProvider } from "../ai/provider.ts";
 import type { CachedResult } from "../engine/cache.ts";
 import { RunExecutor, type RunOutcome } from "../engine/executor.ts";
 import { criticalPath, descendants, indexGraph, upwardRanks } from "../engine/graph.ts";
-import type { ApprovalDecision, StepRegistry } from "../engine/step-definition.ts";
+import type { ApprovalDecision, StepMemory, StepRegistry } from "../engine/step-definition.ts";
 import type { EngineEvent, Json, RunEvent, RunStatus, StepNode, WorkflowGraph } from "../engine/types.ts";
-import type { ApprovalRepo, RunRecord, RunRepo, SqliteStepCache, StatsRepo, WorkflowRepo } from "../db/repositories.ts";
+import { redact, unredact } from "../engine/redact.ts";
+import { seenToCommit } from "../steps/memory.ts";
+import type { ApprovalRepo, MemoryRepo, RunRecord, RunRepo, SecretRepo, SeenRepo, SqliteStepCache, StatsRepo, WorkflowRepo } from "../db/repositories.ts";
 import { ConflictError, NotFoundError } from "../db/repositories.ts";
 
 /** Deepest allowed chain of map child runs. */
@@ -39,6 +41,9 @@ export interface RunManagerDeps {
   cache: SqliteStepCache;
   registry: StepRegistry;
   ai: AiProvider;
+  secrets?: SecretRepo;
+  memory?: MemoryRepo;
+  seen?: SeenRepo;
   concurrency?: number;
   stepTimeoutMs?: number;
 }
@@ -97,13 +102,36 @@ export class RunManager {
   }
 
   /** Persists a status change and announces it. */
+  /** Current secret values; read per call so a secret edited mid-session takes effect. */
+  private secrets(): Record<string, string> {
+    return this.deps.secrets?.all() ?? {};
+  }
+
   private setStatus(runId: string, status: RunStatus, result?: { output?: Json; error?: string | null }): void {
-    this.deps.runs.setStatus(runId, status, result);
+    const s = this.secrets();
+    const safe = result && { ...result, ...(result.output !== undefined ? { output: redact(result.output, s) } : {}), ...(typeof result.error === "string" ? { error: redact(result.error, s) } : {}) };
+    this.deps.runs.setStatus(runId, status, safe);
     const run = this.deps.runs.get(runId);
     if (run) {
       const { graph: _g, ...summary } = run;
       this.publish({ kind: "run", run: summary });
     }
+  }
+
+  /** The workflow's memory for a running step; null when the manager has no memory store. */
+  private memoryFor(workflowId: string): StepMemory | undefined {
+    const { memory, seen } = this.deps;
+    if (!memory) return undefined;
+    // Stored redacted, like the journal: secret values never sit in the memory table or reach the
+    // board; steps get the real values back with the secrets current when they read.
+    return {
+      read: (k) => {
+        const v = memory.get(workflowId, k);
+        return v === undefined ? undefined : unredact(v, this.secrets());
+      },
+      write: (k, v) => memory.set(workflowId, k, redact(v, this.secrets())),
+      known: (stepId, hashes) => seen?.known(workflowId, stepId, hashes) ?? new Set(),
+    };
   }
 
   /** Learned duration for a node, falling back to its type's base weight. */
@@ -116,7 +144,7 @@ export class RunManager {
   private record(run: RunRecord, e: EngineEvent): void {
     const seq = (this.seqs.get(run.id) ?? 0) + 1;
     this.seqs.set(run.id, seq);
-    const event: RunEvent = { ...e, runId: run.id, seq, ts: new Date().toISOString() };
+    const event: RunEvent = { ...e, ...(e.data ? { data: redact(e.data, this.secrets()) } : {}), runId: run.id, seq, ts: new Date().toISOString() };
     this.deps.runs.appendEvent(event);
     const active = this.active.get(run.id);
     if (e.type === "run.started") this.setStatus(run.id, "running");
@@ -156,7 +184,8 @@ export class RunManager {
         workflowVersion: wf.version,
         graph,
         trigger: opts.trigger ?? "manual",
-        input: opts.input ?? {},
+        // Stored and broadcast redacted; the executor gets the real values back below.
+        input: redact(opts.input ?? {}, this.secrets()),
         parentRunId: opts.parentRunId ?? null,
         forkedFrom: opts.forkedFrom ?? null,
         useCache: opts.useCache !== false,
@@ -165,15 +194,20 @@ export class RunManager {
       this.setStatus(run.id, "queued");
     }
 
+    const secrets = this.secrets();
     const executor = new RunExecutor({
       runId: run.id,
       graph,
-      input: run.input,
+      input: unredact(run.input, secrets),
       registry: this.deps.registry,
       ai: this.deps.ai,
       cache: this.deps.cache,
       useCache: run.useCache,
-      seed: opts.seed,
+      // Journaled results were redacted when written; downstream steps need the real values back.
+      seed: opts.seed && new Map([...opts.seed].map(([id, r]) => [id, { ...r, output: unredact(r.output, secrets) }])),
+      secrets,
+      memorySnapshot: this.deps.memory && unredact(this.deps.memory.all(wf.id), secrets),
+      memory: this.memoryFor(wf.id),
       model: run.model,
       concurrency: this.deps.concurrency ?? 4,
       stepTimeoutMs: this.deps.stepTimeoutMs,
@@ -187,10 +221,26 @@ export class RunManager {
     entry.done = executor.execute().then((outcome) => {
       this.active.delete(run.id);
       this.deps.approvals.cancelRun(run.id);
+      if (outcome.status === "succeeded") this.commitSeen(run, graph, wf.id);
       this.setStatus(run.id, outcome.status, { output: outcome.output, error: outcome.error ?? null });
-      return outcome;
+      const s = this.secrets();
+      return { ...outcome, output: redact(outcome.output, s), ...(outcome.error ? { error: redact(outcome.error, s) } : {}) };
     });
     return this.deps.runs.get(run.id)!;
+  }
+
+  /** Records what Only new items steps passed on, now that the run has succeeded. */
+  private commitSeen(run: RunRecord, graph: WorkflowGraph, workflowId: string): void {
+    const seen = this.deps.seen;
+    if (!seen || !graph.nodes.some((n) => n.type === "only_new")) return;
+    try {
+      const s = this.secrets();
+      // The journal is redacted; identities must be hashed from the real values the step saw.
+      const events = this.deps.runs.events(run.id).map((e) => (e.data ? { ...e, data: unredact(e.data, s) as typeof e.data } : e));
+      for (const { stepId, hashes } of seenToCommit(graph, events)) seen.commit(workflowId, stepId, hashes);
+    } catch (err) {
+      console.error(`Could not record seen items for run ${run.id}:`, err);
+    }
   }
 
   /** Resolves with the outcome of an active run (or the stored result of a finished one). */
@@ -230,7 +280,8 @@ export class RunManager {
 
   /** Opens an approval request and returns a promise settled by `decide` (or rejected on abort). */
   private waitForApproval(run: RunRecord, nodeId: string, message: string, details: Json, signal: AbortSignal): Promise<ApprovalDecision> {
-    this.deps.approvals.open({ runId: run.id, nodeId, workflowId: run.workflowId, message, details });
+    const s = this.secrets();
+    this.deps.approvals.open({ runId: run.id, nodeId, workflowId: run.workflowId, message: redact(message, s), details: redact(details, s) });
     const key = `${run.id}:${nodeId}`;
     return new Promise((resolve, reject) => {
       this.resolvers.set(key, resolve);

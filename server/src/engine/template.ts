@@ -65,3 +65,9 @@ export function analyseTemplates(config: Json, rawKeys: readonly string[] = []):
   }
   return { errors, refs };
 }
+
+/** True when any template in the config reads `memory` (such steps are never cached). */
+export function readsMemory(config: Json, rawKeys: readonly string[] = []): boolean {
+  for (const expr of templateExpressions(config, rawKeys)) if (/\bmemory\s*[.[]/.test(expr)) return true;
+  return false;
+}

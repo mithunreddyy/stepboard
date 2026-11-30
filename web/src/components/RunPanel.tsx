@@ -80,10 +80,14 @@ export function RunPanel({ runs, run, steps, nodes, selectedStep, onSelectRun, o
           {origin(run)}, {timeAgo(run.startedAt)}
           {run.finishedAt ? `, took ${formatMs(new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime())}` : ""}
         </span>
-        {live && (
+        {live ? (
           <button className="btn btn-quiet" onClick={onCancel}>
             Cancel run
           </button>
+        ) : (
+          <a className="btn" href={`#/runs/${run.id}/report`}>
+            Report
+          </a>
         )}
       </div>
       <p className="muted run-model">AI model: {run.model ?? "server default"}</p>

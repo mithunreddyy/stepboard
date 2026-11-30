@@ -371,3 +371,31 @@ test("composer refuses requests no free API can serve instead of substituting on
   assert.equal((await call("GET", "/api/workflows")).body.length, 0, "nothing was saved");
   await app.close();
 });
+
+test("memory API lists and forgets", async () => {
+  const { app, call } = await boot("memory.db");
+  try {
+    const g = graph(
+      [step("t", "trigger"), step("r", "remember", { key: "k", value: 1 }), step("n", "only_new", { items: "{{ input.items }}", identity: "" })],
+      [edge("t", "r"), edge("r", "n")],
+    );
+    app.workflows.create({ id: "wf_mem", name: "Mem", graph: g });
+    const run = await call("POST", "/api/workflows/wf_mem/runs", { input: { items: [1, 2] }, wait: true });
+    assert.equal(run.body.outcome.status, "succeeded");
+    const listed = (await call("GET", "/api/workflows/wf_mem/memory")).body;
+    assert.equal(listed.memory[0].key, "k");
+    assert.equal(listed.memory[0].value, 1);
+    assert.deepEqual(listed.seen, [{ stepId: "n", count: 2 }]);
+    assert.equal((await call("DELETE", "/api/workflows/wf_mem/memory/nope")).status, 404);
+    assert.deepEqual((await call("DELETE", "/api/workflows/wf_mem/memory/k")).body, { ok: true });
+    assert.deepEqual((await call("DELETE", "/api/workflows/wf_mem/seen/n")).body, { ok: true });
+    assert.deepEqual((await call("GET", "/api/workflows/wf_mem/memory")).body, { memory: [], seen: [] });
+    // Deleting a workflow forgets its memory, so a new workflow reusing the id starts clean.
+    await call("POST", "/api/workflows/wf_mem/runs", { input: { items: [1] }, wait: true });
+    await call("DELETE", "/api/workflows/wf_mem");
+    app.workflows.create({ id: "wf_mem", name: "Again", graph: g });
+    assert.deepEqual((await call("GET", "/api/workflows/wf_mem/memory")).body, { memory: [], seen: [] });
+  } finally {
+    await app.close();
+  }
+});

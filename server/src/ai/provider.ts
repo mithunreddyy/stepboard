@@ -11,6 +11,8 @@ export interface ChatRequest {
   system?: string;
   model?: string;
   json?: boolean;
+  /** Expected answer shape; Ollama uses it to steer generation (the step still validates). */
+  schema?: Record<string, unknown>;
   temperature?: number;
   signal?: AbortSignal;
 }
@@ -58,7 +60,7 @@ export class OllamaProvider implements AiProvider {
     const res = await fetch(`${this.baseUrl}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, messages, stream: false, think: false, options: { temperature: req.temperature ?? 0.2 } }),
+      body: JSON.stringify({ model, messages, stream: false, think: false, ...(req.schema ? { format: req.schema } : {}), options: { temperature: req.temperature ?? 0.2 } }),
       signal: req.signal,
     });
     const body = (await res.json().catch(() => ({}))) as { message?: { content?: string }; error?: string };

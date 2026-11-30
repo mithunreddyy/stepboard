@@ -20,8 +20,9 @@ import type { AiProvider } from "../ai/provider.ts";
 import { cacheKey, type CachedResult, type StepCache } from "./cache.ts";
 import { indexGraph, upwardRanks, validateGraph, type GraphIndex } from "./graph.ts";
 import { MaxHeap } from "./heap.ts";
-import type { ApprovalDecision, StepContext, StepDefinition, StepRegistry } from "./step-definition.ts";
-import { resolveDeep } from "./template.ts";
+import { containsSecret } from "./redact.ts";
+import type { ApprovalDecision, StepContext, StepDefinition, StepMemory, StepRegistry } from "./step-definition.ts";
+import { readsMemory, resolveDeep } from "./template.ts";
 import type { EngineEvent, Json, JsonObject, StepNode, StepStatus, WorkflowGraph } from "./types.ts";
 
 /** Inputs to one execution. Everything stateful is injected so the executor stays testable. */
@@ -35,6 +36,12 @@ export interface ExecutorOptions {
   cache?: StepCache;
   /** Model for AI steps whose own `model` is blank (null/undefined = provider default). */
   model?: string | null;
+  /** Values readable in templates as `{{ secrets.name }}`. */
+  secrets?: Record<string, string>;
+  /** The workflow's memory as it was when the run started, readable as `{{ memory.key }}`. */
+  memorySnapshot?: Record<string, Json>;
+  /** Read/write access for Remember and Only new items; a throwaway store when absent. */
+  memory?: StepMemory;
   /** When false, nothing is read from the cache (results are still written). */
   useCache?: boolean;
   /** Learned duration for a step; falls back to the type's base weight. */
@@ -103,6 +110,12 @@ export function backoffDelay(baseMs: number, attempt: number): number {
   return Math.round(exp * (0.8 + Math.random() * 0.4));
 }
 
+/** Memory that lives only as long as the executor (tests and previews without a database). */
+function scratchMemory(): StepMemory {
+  const values = new Map<string, Json>();
+  return { read: (k) => values.get(k), write: (k, v) => void values.set(k, v), known: () => new Set() };
+}
+
 /** Executes one run of a workflow graph. Create one instance per run. */
 export class RunExecutor {
   private opts: ExecutorOptions;
@@ -119,10 +132,12 @@ export class RunExecutor {
   private cancelled = false;
   private failure: string | undefined;
   private finish!: () => void;
+  private memory: StepMemory;
 
   /** Prepares the executor; nothing runs until `execute()`. */
   constructor(opts: ExecutorOptions) {
     this.opts = opts;
+    this.memory = opts.memory ?? scratchMemory();
     // Higher rank first; ties broken by arrival order so runs are deterministic.
     this.heap = new MaxHeap((a, b) => a.rank > b.rank || (a.rank === b.rank && a.seq < b.seq));
   }
@@ -142,7 +157,9 @@ export class RunExecutor {
   async execute(): Promise<RunOutcome> {
     const { graph, registry, emit } = this.opts;
     emit({ type: "run.started", data: { nodes: graph.nodes.length } });
-    const errors = validateGraph(graph, registry).filter((i) => i.level === "error");
+    // A secret deleted since the last save must stop the run, not send an empty token.
+    const secretNames = this.opts.secrets ? new Set(Object.keys(this.opts.secrets)) : undefined;
+    const errors = validateGraph(graph, registry, secretNames).filter((i) => i.level === "error");
     if (errors.length) return this.end({ status: "failed", output: null, error: errors.map((e) => e.message).join("; ") });
 
     this.index = indexGraph(graph);
@@ -230,12 +247,13 @@ export class RunExecutor {
     const seeded = this.opts.seed?.get(node.id);
     if (seeded) return { result: seeded, meta: { seeded: true } };
 
-    const scope = { input: this.opts.input, steps: this.outputs };
+    const secrets = this.opts.secrets ?? {};
+    const scope = { input: this.opts.input, steps: this.outputs, secrets, memory: this.opts.memorySnapshot ?? {} };
     const config = resolveDeep(node.config, scope, def.rawKeys) as JsonObject;
     // Filled before hashing, so cached AI answers are never shared across models.
     if (def.usesModel && !config.model && this.opts.model) config.model = this.opts.model;
 
-    const cacheable = !!this.opts.cache && def.cacheable(node) && node.cache !== false;
+    const cacheable = !!this.opts.cache && def.cacheable(node) && node.cache !== false && !readsMemory(node.config, def.rawKeys);
     const key = cacheable ? cacheKey(node.type, config) : "";
     if (cacheable && this.opts.useCache !== false) {
       const hit = this.opts.cache!.get(key);
@@ -247,7 +265,8 @@ export class RunExecutor {
       emit({ type: "step.started", nodeId: node.id, data: { attempt, config: def.rawKeys?.length ? null : config } });
       try {
         const result = await this.attempt(def, node, config, attempt);
-        if (cacheable) this.opts.cache!.set(key, result);
+        // A result carrying a secret value would sit in the cache table in plain text.
+        if (cacheable && !containsSecret(result.output, secrets)) this.opts.cache!.set(key, result);
         return { result, meta: { attempt, cacheKey: cacheable ? key.slice(0, 12) : null } };
       } catch (err) {
         if (this.abort.signal.aborted) throw new CancelledError();
@@ -279,6 +298,7 @@ export class RunExecutor {
       attempt,
       signal: local.signal,
       ai: this.opts.ai,
+      memory: this.memory,
       log: (message) => this.opts.emit({ type: "step.log", nodeId: node.id, data: { message } }),
       runChild: (workflowId, input) => {
         if (!this.opts.runChild) throw new Error("Child runs are not available here");

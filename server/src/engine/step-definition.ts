@@ -3,17 +3,32 @@
  * talks to definitions through this interface, so adding a step type never touches the scheduler.
  */
 import type { AiProvider } from "../ai/provider.ts";
-import type { Json, JsonObject, StepNode } from "./types.ts";
+import type { Issue, Json, JsonObject, StepNode } from "./types.ts";
 
 /** Describes one config field so the board can render a form without per-step UI code. */
 export interface ConfigField {
   key: string;
   label: string;
-  kind: "text" | "textarea" | "code" | "number" | "boolean" | "select" | "json" | "branches" | "workflow";
+  kind: "text" | "textarea" | "code" | "number" | "boolean" | "select" | "json" | "branches" | "workflow" | "workflows";
   help?: string;
   options?: string[];
   /** Hint that the field usually holds a `{{ }}` template. */
   template?: boolean;
+  /** Shown only while another field holds one of these values, e.g. `{ kind: ["folder"] }`. */
+  when?: Record<string, string[]>;
+  /** Offers suggestions while typing (a list the browser supplies). */
+  suggest?: "timezones";
+  /** Shown (and meant) when a saved config lacks the key; differs from `defaults` for new steps. */
+  fallback?: Json;
+}
+
+/** A workflow's memory as seen by a running step (bound to that workflow). */
+export interface StepMemory {
+  /** The current stored value (not the run-start snapshot templates see). */
+  read(key: string): Json | undefined;
+  write(key: string, value: Json): void;
+  /** Which of these identity hashes the given step has already passed on. */
+  known(stepId: string, hashes: string[]): Set<string>;
 }
 
 /** Outcome of a human decision on an approval step. */
@@ -36,6 +51,8 @@ export interface StepContext {
   ai: AiProvider;
   /** Starts a child run of another workflow and resolves with its output (used by `map`). */
   runChild(workflowId: string, input: Json): Promise<Json>;
+  /** The workflow's memory (Remember and Only new items). */
+  memory: StepMemory;
   /** Parks this branch until a human decides; frees the concurrency slot while waiting. */
   waitForApproval(message: string, details: Json): Promise<ApprovalDecision>;
 }
@@ -67,6 +84,8 @@ export interface StepDefinition {
   retryable: boolean;
   /** Static weight (ms) used by the critical-path ranker before real timings exist. */
   baseWeightMs: number;
+  /** Extra static checks for this step type, shown on the board. */
+  validate?(node: StepNode): Issue[];
   /** Executes the step with its already-resolved config. */
   run(config: JsonObject, ctx: StepContext): Promise<StepResult>;
 }

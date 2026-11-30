@@ -1,6 +1,10 @@
 /**
  * A dependency-free 5-field cron implementation (minute hour day-of-month month day-of-week),
- * evaluated in UTC, plus the ticker that fires schedule triggers.
+ * evaluated in UTC or on the wall clock of any IANA time zone (via `Intl.DateTimeFormat`).
+ * The schedule trigger source (schedule.ts) builds on it.
+ *
+ * Daylight saving: a local time that does not exist that day (spring forward) never matches; a
+ * local time that happens twice (fall back) is due only at its first instant.
  *
  * Supported syntax per field: `*`, numbers, lists `1,5`, ranges `1-5`, steps `*\/15` and `1-30/5`.
  * Day-of-week accepts 0–7 (0 and 7 are Sunday). As in classic cron, when both day-of-month
@@ -93,52 +97,120 @@ export function nextRun(s: CronSchedule, from: Date): Date | null {
   return null;
 }
 
-/** Something that can be fired by the ticker. */
-export interface ScheduledWorkflow {
-  workflowId: string;
-  cron: string;
+/** Local calendar time in a zone. `month` is 1-12, `weekday` 0 (Sunday) to 6. */
+export interface WallClock {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  weekday: number;
 }
 
-/**
- * Checks schedules every `intervalMs` and fires each matching workflow at most once per minute.
- * `list` is called on every tick, so edits to schedules apply without a restart.
- */
-export class CronTicker {
-  private timer: ReturnType<typeof setInterval> | undefined;
-  private lastFired = new Map<string, number>();
-  private list: () => ScheduledWorkflow[];
-  private fire: (workflowId: string, at: Date) => void;
+const formatters = new Map<string, Intl.DateTimeFormat>();
 
-  /** Wires the source of schedules and the callback that starts runs. */
-  constructor(list: () => ScheduledWorkflow[], fire: (workflowId: string, at: Date) => void) {
-    this.list = list;
-    this.fire = fire;
+/** One cached formatter per zone; throws RangeError for an unknown zone. */
+function formatter(tz: string): Intl.DateTimeFormat {
+  let f = formatters.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+    formatters.set(tz, f);
   }
+  return f;
+}
 
-  /** Starts ticking; the timer is unref'd so it never keeps the process alive on its own. */
-  start(intervalMs = 15_000): void {
-    this.timer = setInterval(() => this.tick(new Date()), intervalMs);
-    this.timer.unref();
+/** Whether `tz` is an IANA time zone this runtime knows. */
+export function isTimeZone(tz: string): boolean {
+  if (!tz) return false;
+  try {
+    formatter(tz);
+    return true;
+  } catch {
+    return false;
   }
+}
 
-  /** Stops ticking (shutdown and tests). */
-  stop(): void {
-    clearInterval(this.timer);
+/** The wall-clock time `at` shows in `tz`. */
+export function wallClock(at: Date, tz: string): WallClock {
+  const parts: Record<string, number> = {};
+  for (const p of formatter(tz).formatToParts(at)) if (p.type !== "literal") parts[p.type] = Number(p.value);
+  const { year, month, day, hour, minute } = parts as Record<"year" | "month" | "day" | "hour" | "minute", number>;
+  return { year, month, day, hour, minute, weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay() };
+}
+
+/** Milliseconds the zone is ahead of UTC at instant `t` (to the minute). */
+function offsetAt(t: number, tz: string): number {
+  const w = wallClock(new Date(t), tz);
+  return Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute) - Math.floor(t / 60_000) * 60_000;
+}
+
+/** The earliest instant showing this wall time in `tz`, or null when it does not exist that day. */
+export function localToUtc(year: number, month: number, day: number, hour: number, minute: number, tz: string): Date | null {
+  const guess = Date.UTC(year, month - 1, day, hour, minute);
+  const DAY = 24 * 3600 * 1000;
+  // Offsets either side of the wall time: they differ only across a DST change that day.
+  const candidates = [...new Set([guess - offsetAt(guess - DAY, tz), guess - offsetAt(guess + DAY, tz)])].sort((a, b) => a - b);
+  for (const t of candidates) {
+    const w = wallClock(new Date(t), tz);
+    if (w.year === year && w.month === month && w.day === day && w.hour === hour && w.minute === minute) return new Date(t);
   }
+  return null;
+}
 
-  /** One check; exposed for tests. Invalid cron strings are ignored (validation reports them). */
-  tick(at: Date): void {
-    const minute = Math.floor(at.getTime() / 60_000);
-    for (const w of this.list()) {
-      try {
-        if (this.lastFired.get(w.workflowId) === minute) continue;
-        if (cronMatches(parseCron(w.cron), at)) {
-          this.lastFired.set(w.workflowId, minute);
-          this.fire(w.workflowId, at);
-        }
-      } catch {
-        /* invalid schedule: skip */
+/** The classic day rule (day-of-month or weekday) on a local date. */
+function dayMatches(s: CronSchedule, day: number, weekday: number): boolean {
+  const dom = s.days.has(day);
+  const dow = s.weekdays.has(weekday);
+  if (s.dayRestricted && s.weekdayRestricted) return dom || dow;
+  if (s.dayRestricted) return dom;
+  if (s.weekdayRestricted) return dow;
+  return true;
+}
+
+/** Whether the schedule is due at this minute in `tz` (a repeated local time only the first time). */
+export function cronDue(s: CronSchedule, minute: Date, tz: string): boolean {
+  if (tz === "UTC") return cronMatches(s, minute);
+  const w = wallClock(minute, tz);
+  if (!s.minutes.has(w.minute) || !s.hours.has(w.hour) || !s.months.has(w.month) || !dayMatches(s, w.day, w.weekday)) return false;
+  return localToUtc(w.year, w.month, w.day, w.hour, w.minute, tz)?.getTime() === Math.floor(minute.getTime() / 60_000) * 60_000;
+}
+
+/** Next due minute strictly after `from`, on the wall clock of `tz`; null after ~4 years. */
+export function nextRunIn(s: CronSchedule, from: Date, tz: string): Date | null {
+  if (tz === "UTC") return nextRun(s, from);
+  const start = wallClock(from, tz);
+  const hours = [...s.hours].sort((a, b) => a - b);
+  const minutes = [...s.minutes].sort((a, b) => a - b);
+  for (let i = 0; i < 4 * 366; i++) {
+    const date = new Date(Date.UTC(start.year, start.month - 1, start.day + i));
+    const [y, m, d] = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()];
+    if (!s.months.has(m) || !dayMatches(s, d, date.getUTCDay())) continue;
+    for (const h of hours) {
+      if (i === 0 && h < start.hour - 1) continue;
+      for (const mi of minutes) {
+        const t = localToUtc(y, m, d, h, mi, tz);
+        if (t && t > from) return t;
       }
     }
   }
+  return null;
+}
+
+/** Interval units a schedule can repeat in. */
+export const INTERVAL_UNITS = ["minutes", "hours", "days", "weeks"];
+
+/**
+ * The fire after `basis` for "every N units". Minutes and hours are fixed lengths of time; days
+ * and weeks keep the local wall time in `tz`. A local time that doesn't exist that day (spring
+ * forward) uses the offset from before the change, which lands an hour later in wall time.
+ */
+export function intervalNext(basis: Date, amount: number, unit: string, tz: string): Date {
+  if (unit === "minutes" || unit === "hours") return new Date(basis.getTime() + amount * (unit === "hours" ? 3_600_000 : 60_000));
+  const w = wallClock(basis, tz);
+  const day = new Date(Date.UTC(w.year, w.month - 1, w.day + amount * (unit === "weeks" ? 7 : 1)));
+  const [y, m, d] = [day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate()];
+  const exact = localToUtc(y, m, d, w.hour, w.minute, tz);
+  if (exact) return exact;
+  const guess = Date.UTC(y, m - 1, d, w.hour, w.minute);
+  return new Date(guess - offsetAt(guess - 24 * 3600 * 1000, tz));
 }

@@ -39,7 +39,8 @@ ollama pull qwen3.5:9b
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. Five example workflows are loaded on first start. For a single
+Open http://127.0.0.1:5173. Seven example workflows are loaded on first start; two of them
+(Tagline, Stock score) are child workflows that the fan-out examples call. For a single
 process serving the built board on http://127.0.0.1:4317:
 
 ```bash
@@ -65,11 +66,85 @@ own model, including steps inside Map child runs, and is shown on the run. Witho
 
 ## Triggers
 
+The trigger step's card says how the workflow starts and when it last checked or fired.
+
 - **By hand**, from the board, with editable input.
 - **Webhook**: `POST /hooks/<workflow-id>`. The body arrives as `{{ input.body }}`. Add `?wait=1`
-  to get the workflow's result in the response.
-- **Schedule**: a 5-field cron expression on the trigger step, evaluated in UTC. Scheduled runs
-  use the trigger's sample input plus `scheduledAt`. They only fire while the server is running.
+  to get the workflow's result in the response. Pages on other sites are refused.
+- **Secret webhook URL**: create one in the trigger's inspector. `POST /hooks/<workflow-id>/<secret>`
+  works from any site (bookmarklets, browser extensions, phone shortcuts), because the URL is the
+  credential. The full URL is shown once; rotate it to get a new one.
+- **Schedule**: a 5-field cron expression, or "every N minutes, hours, days or weeks" (1 to 1000,
+  counted from the last run). Times follow the trigger's time zone, including daylight saving: a
+  local time skipped by the clock change doesn't run, and a time that happens twice runs once.
+  Every N days or weeks keeps the same local time. New schedules use the server's time zone;
+  schedules saved before time zones existed keep UTC. Scheduled runs use the trigger's sample
+  input plus `scheduledAt`. They fire while the server is running; turn on "Run once after missed
+  times" to get one run, with `missed: true`, for the latest time that came due while it was off.
+  Without it, an interval that was missed while the server was off counts again from the restart.
+- **Folder**: a new or changed file in a folder (`~/` works) whose name matches a pattern such as
+  `*.jpg`. The input is `{ path, name, size, modifiedAt }`. Files already there when you save are
+  skipped, a file fires only once its size stops changing, and a restart never fires a file twice.
+  The folder is checked every 5 seconds.
+- **Page changed**: a URL checked every N minutes (at least 5). The first check records the page; a
+  run starts when it differs, with `{ url, previous, current, added, removed }`, where `added` and
+  `removed` are lists of lines. "Compare text only" ignores markup, scripts and styles. A failed
+  check is shown on the card and never counts as a change.
+- **Failure handler**: runs when an automatic run (schedule, folder, page or webhook) of a watched
+  workflow ends failed, or interrupted by a crash. Leave every box unchecked to watch all
+  workflows. The input is `{ workflowId, workflowName, runId, trigger, status, error, failedStep,
+  startedAt, finishedAt, reportUrl }`. Runs you start by hand, re-runs from a step, Map child runs
+  and the handlers' own runs never start a handler, and each failure is handled once, even across
+  restarts. Stopping the server yourself does not count as a failure.
+
+## Memory between runs
+
+- **Remember** saves a value under a key (letters, digits or `_`). Set replaces it, Append adds it
+  to a list (keeping the last 100 by default), Increment adds a number. Any step reads it as
+  `{{ memory.<key> }}`, as it was when the run started. Steps that read memory are never cached.
+  Re-running from a step runs Remember again, so Append may repeat a value.
+  A secret inside a remembered value is stored and shown as `[secret:name]`; steps still read
+  the real value.
+- **Only new items** takes a list and an identity field (such as `id` or `link`; blank compares
+  whole items) and outputs `{ new, seen, counts }`. Items count as handled only when the run
+  succeeds, so a failed run retries them next time. An item without the identity field is compared
+  as a whole item. The newest 10 000 identities are kept per step, stored as SHA-256 hashes.
+- The inspector lists what a workflow remembers, with Forget per key, and how many items an
+  Only new items step remembers, with Forget all.
+
+## Checked AI output
+
+With JSON output on, an AI Prompt step can declare the shape it expects as a JSON Schema. An answer
+that doesn't fit is asked again, up to twice, with the problems added to the prompt; then the step
+fails with them (its retry setting still applies). Checked keywords: `type`, `properties`,
+`required`, `additionalProperties: false`, `items`, `enum`, `minItems`, `maxItems`, `minLength`,
+`maxLength`, `minimum`, `maximum`. Other keywords are ignored, and the board says which. Ollama
+also receives the schema as its `format`, which steers the model.
+
+## Secrets
+
+Store tokens and passwords on the Secrets page and read them in any step as
+`{{ secrets.github_token }}`. Values are never sent back to the browser. Wherever a value would be
+stored or returned (run history, run output, approvals, webhook replies), it is replaced with
+`[secret:github_token]`, and results containing a secret are not cached. Secrets live in the local
+SQLite file, like the rest of your data.
+
+## Run reports
+
+Every finished run has a report: open a run in the Runs panel and choose Report. It shows the
+summary, the result laid out by its shape (text, a table for a list of records, label rows for an
+object, formatted JSON for anything deeper), each step's status and time, the input, and any
+errors. Download it as:
+
+- **LaTeX** (`.tex`): standard packages only, so it compiles with pdflatex, any TeX install, or
+  Overleaf.
+- **Markdown** (`.md`), **JSON** (`.json`), and **CSV** (`.csv`) when the result holds a table.
+- **PDF**: the page prints cleanly with Print, Save as PDF. If `tectonic`, `latexmk` or
+  `pdflatex` is on your `PATH` when the server starts, a PDF button compiles the LaTeX for you.
+
+The same files are at `GET /api/runs/<run-id>/report.<tex|md|csv|json|pdf>`. Characters outside
+Latin-1 that pdflatex can't set (for example Devanagari or emoji) become `?` in the LaTeX file
+only; the page and the other formats keep them.
 
 ## Tests
 
@@ -81,11 +156,13 @@ npm test
 npm run typecheck
 ```
 
-44 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
+162 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
 priority order, retries, timeouts, the sandbox, approvals releasing their slot, seeding), the
 API (CRUD with version conflicts, approvals, crash recovery, smart fork, webhooks, map fan-out),
-the Composer (repair loop, dry run, JSON repair) and cron. They use a mock model, so they need
-no Ollama.
+the Composer (repair loop, dry run, JSON repair), cron and catch-up, the folder and page
+triggers, secret webhook URLs, secret redaction, workflow memory and Only new items, failure handlers,
+schema-checked AI answers, time zones and daylight saving, and run reports (layout by shape, LaTeX escaping, CSV quoting, downloads). They use a mock model, so they need no
+Ollama.
 
 ## Limits
 
@@ -106,6 +183,7 @@ no Ollama.
 server/src/engine   graph algorithms, scheduler, cache, expressions (no I/O)
 server/src/steps    the 11 step types
 server/src/runs     run lifecycle: journal, approvals, fork, recovery
+server/src/triggers trigger hub and sources: schedule, folder, page
 server/src/ai       model providers and the Composer
 server/src/db       SQLite schema and repositories
 server/src/http     router and API

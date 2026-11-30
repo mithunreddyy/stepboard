@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { CachedResult, StepCache } from "../engine/cache.ts";
-import type { Json, RunEvent, RunStatus, Workflow, WorkflowGraph } from "../engine/types.ts";
+import type { Json, JsonObject, RunEvent, RunStatus, Workflow, WorkflowGraph } from "../engine/types.ts";
 
 /** Current time as ISO text. */
 const now = () => new Date().toISOString();
@@ -71,6 +71,16 @@ export class WorkflowRepo {
     const t = now();
     this.db.prepare("INSERT INTO workflows (id, name, description, graph, version, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1, ?, ?)").run(id, data.name, data.description ?? "", JSON.stringify(data.graph), t, t);
     return this.get(id)!;
+  }
+
+  /** Kept out of `Workflow` objects so it can't leak through list or get responses. */
+  hookSecret(id: string): string | null {
+    const r = this.db.prepare("SELECT hook_secret FROM workflows WHERE id = ?").get(id) as { hook_secret: string | null } | undefined;
+    return r?.hook_secret ?? null;
+  }
+
+  setHookSecret(id: string, secret: string | null): void {
+    if (this.db.prepare("UPDATE workflows SET hook_secret = ? WHERE id = ?").run(secret, id).changes === 0) throw new NotFoundError(`Workflow ${id} not found`);
   }
 
   /**
@@ -351,6 +361,161 @@ function toApproval(r: Record<string, unknown>): ApprovalRecord {
       createdAt: r.created_at as string,
       decidedAt: (r.decided_at as string | null) ?? null,
   };
+}
+
+/** Secret names double as template keys (`{{ secrets.name }}`), so they stay identifier-safe. */
+const SECRET_NAME = /^[a-z0-9_]{1,64}$/;
+
+/** Named secret values. Values only leave this class through `all()`, for the executor. */
+export class SecretRepo {
+  private db: DatabaseSync;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  list(): { name: string; updatedAt: string }[] {
+    return (this.db.prepare("SELECT name, updated_at FROM secrets ORDER BY name").all() as { name: string; updated_at: string }[]).map((r) => ({ name: r.name, updatedAt: r.updated_at }));
+  }
+
+  all(): Record<string, string> {
+    const rows = this.db.prepare("SELECT name, value FROM secrets").all() as { name: string; value: string }[];
+    return Object.fromEntries(rows.map((r) => [r.name, r.value]));
+  }
+
+  set(name: string, value: string): { name: string; updatedAt: string } {
+    if (!SECRET_NAME.test(name)) throw new ValidationError("A secret name uses 1 to 64 lowercase letters, digits or underscores");
+    if (!value) throw new ValidationError("A secret needs a value");
+    const t = now();
+    this.db.prepare("INSERT INTO secrets (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(name, value, t);
+    return { name, updatedAt: t };
+  }
+
+  delete(name: string): boolean {
+    return this.db.prepare("DELETE FROM secrets WHERE name = ?").run(name).changes > 0;
+  }
+}
+
+/** Cursors that let a trigger survive restarts without refiring or missing events. */
+export class TriggerStateRepo {
+  private db: DatabaseSync;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  get(workflowId: string, kind: string): JsonObject | undefined {
+    const r = this.db.prepare("SELECT state FROM trigger_state WHERE workflow_id = ? AND kind = ?").get(workflowId, kind) as { state: string } | undefined;
+    return r ? parse<JsonObject>(r.state, {}) : undefined;
+  }
+
+  set(workflowId: string, kind: string, state: JsonObject): void {
+    this.db
+      .prepare("INSERT INTO trigger_state (workflow_id, kind, state, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(workflow_id, kind) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at")
+      .run(workflowId, kind, JSON.stringify(state), now());
+  }
+
+  /** Without `kind`, forgets every trigger cursor of the workflow (deleted workflows). */
+  delete(workflowId: string, kind?: string): void {
+    if (kind) this.db.prepare("DELETE FROM trigger_state WHERE workflow_id = ? AND kind = ?").run(workflowId, kind);
+    else this.db.prepare("DELETE FROM trigger_state WHERE workflow_id = ?").run(workflowId);
+  }
+}
+
+/** Allowed memory keys: usable as `memory.<key>` in templates. */
+export const MEMORY_KEY = /^[A-Za-z0-9_]{1,64}$/;
+
+/** Values a workflow keeps between runs (written by the Remember step). */
+export class MemoryRepo {
+  private db: DatabaseSync;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  list(workflowId: string): { key: string; value: Json; updatedAt: string }[] {
+    const rows = this.db.prepare("SELECT key, value, updated_at FROM workflow_memory WHERE workflow_id = ? ORDER BY key").all(workflowId) as { key: string; value: string; updated_at: string }[];
+    return rows.map((r) => ({ key: r.key, value: parse<Json>(r.value, null), updatedAt: r.updated_at }));
+  }
+
+  all(workflowId: string): Record<string, Json> {
+    return Object.fromEntries(this.list(workflowId).map((r) => [r.key, r.value]));
+  }
+
+  get(workflowId: string, key: string): Json | undefined {
+    const r = this.db.prepare("SELECT value FROM workflow_memory WHERE workflow_id = ? AND key = ?").get(workflowId, key) as { value: string } | undefined;
+    return r ? parse<Json>(r.value, null) : undefined;
+  }
+
+  set(workflowId: string, key: string, value: Json): void {
+    if (!MEMORY_KEY.test(key)) throw new ValidationError("Memory keys must be letters, digits or _ (up to 64)");
+    this.db
+      .prepare("INSERT INTO workflow_memory (workflow_id, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(workflow_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+      .run(workflowId, key, JSON.stringify(value), now());
+  }
+
+  /** Without `key`, forgets every value of the workflow. Returns whether anything was removed. */
+  delete(workflowId: string, key?: string): boolean {
+    const r = key
+      ? this.db.prepare("DELETE FROM workflow_memory WHERE workflow_id = ? AND key = ?").run(workflowId, key)
+      : this.db.prepare("DELETE FROM workflow_memory WHERE workflow_id = ?").run(workflowId);
+    return Number(r.changes) > 0;
+  }
+}
+
+/** Hashed identities each Only new items step has already passed on. */
+export class SeenRepo {
+  private db: DatabaseSync;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  /** The subset of `hashes` already recorded for the step. */
+  known(workflowId: string, stepId: string, hashes: string[]): Set<string> {
+    const out = new Set<string>();
+    for (let i = 0; i < hashes.length; i += 500) {
+      const chunk = hashes.slice(i, i + 500);
+      const rows = this.db
+        .prepare(`SELECT identity FROM seen_items WHERE workflow_id = ? AND step_id = ? AND identity IN (${chunk.map(() => "?").join(",")})`)
+        .all(workflowId, stepId, ...chunk) as { identity: string }[];
+      for (const r of rows) out.add(r.identity);
+    }
+    return out;
+  }
+
+  /** Records (or refreshes) identities, then keeps only the newest `keep` for the step. */
+  commit(workflowId: string, stepId: string, hashes: string[], keep = 10_000): void {
+    if (!hashes.length) return;
+    this.db.exec("BEGIN");
+    try {
+      const top = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM seen_items WHERE workflow_id = ? AND step_id = ?").get(workflowId, stepId) as { s: number };
+      const ins = this.db.prepare(
+        "INSERT INTO seen_items (workflow_id, step_id, identity, seen_at, seq) VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_id, step_id, identity) DO UPDATE SET seen_at = excluded.seen_at, seq = excluded.seq",
+      );
+      const at = now();
+      hashes.forEach((h, i) => ins.run(workflowId, stepId, h, at, top.s + i + 1));
+      this.db
+        .prepare("DELETE FROM seen_items WHERE workflow_id = ? AND step_id = ? AND seq <= (SELECT seq FROM seen_items WHERE workflow_id = ? AND step_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)")
+        .run(workflowId, stepId, workflowId, stepId, keep);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  counts(workflowId: string): { stepId: string; count: number }[] {
+    const rows = this.db.prepare("SELECT step_id, COUNT(*) AS count FROM seen_items WHERE workflow_id = ? GROUP BY step_id ORDER BY step_id").all(workflowId) as { step_id: string; count: number }[];
+    return rows.map((r) => ({ stepId: r.step_id, count: Number(r.count) }));
+  }
+
+  /** Without `stepId`, forgets every step of the workflow. */
+  clear(workflowId: string, stepId?: string): void {
+    if (stepId) this.db.prepare("DELETE FROM seen_items WHERE workflow_id = ? AND step_id = ?").run(workflowId, stepId);
+    else this.db.prepare("DELETE FROM seen_items WHERE workflow_id = ?").run(workflowId);
+  }
+}
+
+/** Raised on invalid input (maps to HTTP 400). */
+export class ValidationError extends Error {
+  status = 400;
 }
 
 /** Raised when a resource does not exist (maps to HTTP 404). */

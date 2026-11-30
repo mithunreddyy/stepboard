@@ -6,7 +6,6 @@
  * overlays reach the cards through BoardContext so they never touch the node objects.
  */
 import {
-  Background,
   Controls,
   MiniMap,
   ReactFlow,
@@ -23,8 +22,10 @@ import { createStep, edgeId, fromFlow, handlesFor, toFlow, type StepFlowNode } f
 import { useLive } from "../lib/live.ts";
 import { useMediaQuery } from "../lib/media.ts";
 import { edgeStates, foldRun, formatMs } from "../lib/run-state.ts";
-import type { CatalogStep, Health, Insights, Issue, Json, RunDetail, RunEvent, RunSummary, StepNode, WorkflowDetail, WorkflowSummary } from "../types.ts";
+import type { CatalogStep, Health, Insights, Issue, Json, RunDetail, RunEvent, RunSummary, StepNode, TriggerStatus, WorkflowDetail, WorkflowSummary } from "../types.ts";
 import { Dialog } from "./Dialog.tsx";
+import { HighlightEdge } from "./HighlightEdge.tsx";
+import { Menu } from "./Menu.tsx";
 import { RunPanel } from "./RunPanel.tsx";
 import { BoardContext, StepCard } from "./StepCard.tsx";
 import { StepInspector } from "./StepInspector.tsx";
@@ -45,6 +46,9 @@ interface Props {
 
 /** Card component registry for React Flow (module-level so it is referentially stable). */
 const NODE_TYPES = { step: StepCard };
+/** Every wire uses the highlighter edge, so the run overlay is pure CSS on its classes. */
+const EDGE_TYPES = { highlight: HighlightEdge };
+const DEFAULT_EDGE = { type: "highlight" };
 
 /** Save status shown next to the title. */
 type SaveState = "saved" | "saving" | "unsaved" | "error";
@@ -86,6 +90,9 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
   const flow = useReactFlow<StepFlowNode, FlowEdge>();
   // On phones the inspector is a bottom sheet; while closed it is off-screen and must not take focus.
   const isPhone = useMediaQuery("(max-width: 767px)");
+  // On desktop the inspector floats over the board and is hidden while closed; tablets keep it docked.
+  const isDesktop = useMediaQuery("(min-width: 1100px)");
+  const runsButton = useRef<HTMLButtonElement>(null);
   const [detail, setDetail] = useState<WorkflowDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [nodes, setNodes] = useState<StepFlowNode[]>([]);
@@ -98,6 +105,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
   const [run, setRun] = useState<RunDetail | null>(null);
   const [scrub, setScrub] = useState<number | null>(null);
   const [insights, setInsights] = useState<Insights | null>(null);
+  const [triggerStatus, setTriggerStatus] = useState<TriggerStatus | null>(null);
   const [showCritical, setShowCritical] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [runDialog, setRunDialog] = useState(false);
@@ -113,6 +121,21 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const selected = nodes.find((n) => n.selected)?.data.step ?? null;
+  const selectedId = selected?.id ?? null;
+  // Selecting a step (by mouse or keyboard) opens the inspector on it.
+  useEffect(() => {
+    if (selectedId) {
+      setTab("step");
+      setSheetOpen(true);
+    }
+  }, [selectedId]);
+
+  /** Closes the inspector and returns focus to the selected card, or the Runs button. */
+  const closeInspector = useCallback(() => {
+    setSheetOpen(false);
+    const card = selectedId ? document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(selectedId)}"]`) : null;
+    (card ?? runsButton.current)?.focus();
+  }, [selectedId]);
   /** The savable StepBoard graph, derived from the editing state. */
   const graph = useMemo(() => fromFlow(nodes, edges), [nodes, edges]);
   const trigger = graph.nodes.find((n) => n.type === "trigger");
@@ -228,12 +251,28 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
     return edges.map((e) => {
       const state = edgeView?.get(e.id);
       const onPath = showCritical && path.some((id, i) => id === e.source && path[i + 1] === e.target);
-      return { ...e, className: [state ? `edge-${state}` : "", onPath ? "edge-critical" : ""].join(" "), animated: state === "active" };
+      return { ...e, type: "highlight", className: [state ? `edge-${state}` : "", onPath ? "edge-critical" : ""].join(" ") };
     });
   }, [edges, edgeView, showCritical, insights]);
 
   /** Everything the cards read through BoardContext, memoised so drags do not re-render them all. */
-  const overlay = useMemo(() => ({ catalog, steps, issues, critical, showCritical, weights }), [catalog, steps, issues, critical, showCritical, weights]);
+  const overlay = useMemo(() => ({ catalog, steps, issues, critical, showCritical, weights, trigger: triggerStatus, workflowId }), [catalog, steps, issues, critical, showCritical, weights, triggerStatus, workflowId]);
+
+  // Folder and page triggers change state on the server's own timers, so the status is polled;
+  // a save refreshes it at once so a new path or URL shows its first check quickly.
+  useEffect(() => {
+    let live = true;
+    /** Fetches the status, ignoring failures (the card keeps its last sentence). */
+    const load = () => void api.triggerStatus(workflowId).then((s) => live && setTriggerStatus(s), () => undefined);
+    load();
+    const again = setTimeout(load, 1500);
+    const timer = setInterval(load, 10_000);
+    return () => {
+      live = false;
+      clearTimeout(again);
+      clearInterval(timer);
+    };
+  }, [workflowId, save === "saved"]);
 
   /** Applies React Flow changes (drag, select, delete, measure). */
   const onNodesChange = useCallback((changes: NodeChangeset<StepFlowNode>) => setNodes((ns) => changes.applyTo(ns)), []);
@@ -440,24 +479,51 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                 {errorCount ? `${errorCount} ${errorCount === 1 ? "problem" : "problems"}` : `${warnCount} ${warnCount === 1 ? "note" : "notes"}`}
               </button>
             )}
-            <button className="btn btn-quiet" onClick={() => void tidy()}>
-              Tidy layout
+            <button
+              ref={runsButton}
+              className={`btn btn-quiet runs-btn ${sheetOpen && tab === "runs" ? "is-on" : ""}`}
+              aria-pressed={sheetOpen && tab === "runs"}
+              onClick={() => {
+                if (sheetOpen && tab === "runs") return closeInspector();
+                setTab("runs");
+                setSheetOpen(true);
+              }}
+            >
+              Runs{runs.length ? ` ${runs.length}` : ""}
             </button>
-            <button className={`btn btn-quiet ${showCritical ? "is-on" : ""}`} aria-pressed={showCritical} onClick={() => setShowCritical((v) => !v)} title="Highlight the chain of steps that decides how long a run takes">
-              Slowest path
-            </button>
+            <Menu
+              label="More actions"
+              items={[
+                { label: "Tidy layout", onSelect: () => void tidy() },
+                { label: "Show slowest path", pressed: showCritical, onSelect: () => setShowCritical((v) => !v) },
+                { label: "Duplicate workflow", onSelect: async () => onDuplicated((await api.duplicateWorkflow(workflowId)).id) },
+                { label: "Delete workflow", danger: true, onSelect: () => void remove() },
+              ]}
+            />
             <button className="btn btn-primary" onClick={openRunDialog}>
-              Run workflow
+              Run
             </button>
           </div>
         </header>
 
         <div className="workspace-main">
-          <div className="board">
+          <div
+            className="board"
+            onKeyDownCapture={(e) => {
+              // React Flow would read Escape as "deselect"; with the inspector open it means "close it".
+              if (e.key === "Escape" && sheetOpen && (isPhone || isDesktop)) {
+                e.preventDefault();
+                e.stopPropagation();
+                closeInspector();
+              }
+            }}
+          >
             <ReactFlow<StepFlowNode, FlowEdge>
               nodes={nodes}
               edges={viewEdges}
               nodeTypes={NODE_TYPES}
+              edgeTypes={EDGE_TYPES}
+              defaultEdgeOptions={DEFAULT_EDGE}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}
@@ -469,18 +535,16 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
               fitViewOptions={{ padding: "40px", minZoom: 0.15 }}
               minZoom={0.15}
             >
-              {/* Faint dots give a sense of position while panning a large board. */}
-              <Background gap={24} size={1.2} color="var(--board-dot)" />
               <Controls showInteractive={false} />
               <MiniMap pannable zoomable className="minimap" nodeColor="var(--mini-node)" maskColor="var(--mini-mask)" />
             </ReactFlow>
             <div className="board-tools">
-              <button className="btn btn-primary" onClick={() => setAddOpen(true)}>
+              <button className="btn" onClick={() => setAddOpen(true)}>
                 Add step
               </button>
             </div>
             {run && (
-              <div className="scrubber">
+              <div className="run-bar">
                 <label htmlFor="scrub">Replay this run</label>
                 <input id="scrub" type="range" min={1} max={Math.max(1, maxSeq)} value={scrub ?? maxSeq} onChange={(e) => setScrub(Number(e.target.value) >= maxSeq ? null : Number(e.target.value))} />
                 <span className="scrub-pos">
@@ -493,7 +557,17 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
             )}
           </div>
 
-          <aside className={`inspector ${sheetOpen ? "is-open" : ""}`} aria-label="Inspector" inert={isPhone && !sheetOpen}>
+          <aside
+            className={`inspector ${sheetOpen ? "is-open" : ""}`}
+            aria-label="Inspector"
+            inert={(isPhone || isDesktop) && !sheetOpen}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && (isPhone || isDesktop) && !(e.target instanceof HTMLTextAreaElement)) {
+                e.stopPropagation();
+                closeInspector();
+              }
+            }}
+          >
             <div className="tabs" role="tablist">
               <button role="tab" aria-selected={tab === "step"} className={`tab ${tab === "step" ? "is-active" : ""}`} onClick={() => setTab("step")}>
                 Step
@@ -501,7 +575,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
               <button role="tab" aria-selected={tab === "runs"} className={`tab ${tab === "runs" ? "is-active" : ""}`} onClick={() => setTab("runs")}>
                 Runs{runs.length ? ` (${runs.length})` : ""}
               </button>
-              <button className="icon-btn sheet-close" aria-label="Close panel" onClick={() => setSheetOpen(false)}>
+              <button className="icon-btn sheet-close" aria-label="Close panel" onClick={closeInspector}>
                 ×
               </button>
             </div>
@@ -515,10 +589,12 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                   workflows={workflows}
                   workflowId={workflowId}
                   onChange={updateStep}
+                  triggerStatus={triggerStatus}
                   onDelete={() => deleteStep(selected.id)}
                 />
               ) : (
                 <div className="inspector-body">
+                  <h3 className="serif-heading">No step selected</h3>
                   <p className="empty">Select a step on the board to edit it, or add one with Add step.</p>
                   {detail.description && <p className="step-description">{detail.description}</p>}
                   {insights && insights.steps.some((s) => s.learned) && (
@@ -526,14 +602,6 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                       From past runs, a run takes about {formatMs(insights.estimatedMs)} along its slowest path. {insights.cache.hits} results have been reused from the cache so far.
                     </p>
                   )}
-                  <div className="row">
-                    <button className="btn btn-quiet" onClick={async () => onDuplicated((await api.duplicateWorkflow(workflowId)).id)}>
-                      Duplicate workflow
-                    </button>
-                    <button className="btn btn-danger" onClick={() => void remove()}>
-                      Delete workflow
-                    </button>
-                  </div>
                   {trigger?.config.kind === "webhook" && (
                     <p className="field-help">
                       Webhook: <code>POST /hooks/{workflowId}</code>. Add <code>?wait=1</code> to get the output in the response.

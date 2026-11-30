@@ -9,10 +9,15 @@ import type { Json, JsonObject, RunEvent, RunStatus, Workflow, WorkflowGraph, Is
 export interface CatalogField {
   key: string;
   label: string;
-  kind: "text" | "textarea" | "code" | "number" | "boolean" | "select" | "json" | "branches" | "workflow";
+  kind: "text" | "textarea" | "code" | "number" | "boolean" | "select" | "json" | "branches" | "workflow" | "workflows";
   help?: string;
   options?: string[];
   template?: boolean;
+  when?: Record<string, string[]>;
+  /** Offers suggestions while typing. */
+  suggest?: "timezones";
+  /** Shown when a saved config lacks the key (what the server assumes then). */
+  fallback?: Json;
 }
 
 /** One entry of GET /api/steps. */
@@ -91,7 +96,11 @@ export interface Health {
   ok: boolean;
   ai: { provider: string; defaultModel: string; composerModel: string; reachable: boolean; models: string[] };
   activeRuns: number;
+  /** True when the server found a TeX engine, so report PDFs can be compiled. */
+  pdf?: boolean;
 }
+
+export type { Block, Report, Section, StepRow } from "../../server/src/report/model.ts";
 
 /** POST /api/compose. */
 export interface ComposeResult {
@@ -104,4 +113,25 @@ export interface ComposeResult {
   /** True when the draft was test-run on its sample input (live GETs, real model) and passed. */
   tested: boolean;
   workflow?: Workflow;
+}
+
+/** A stored secret as the API lists it: never the value. */
+export interface SecretSummary {
+  name: string;
+  updatedAt: string;
+}
+
+/** GET /api/workflows/:id/trigger. */
+export interface TriggerStatus {
+  kind: string;
+  lastCheckedAt: string | null;
+  lastFiredAt: string | null;
+  lastError: string | null;
+  detail: JsonObject;
+}
+
+/** What a workflow remembers between runs (Remember values and Only new items counts). */
+export interface WorkflowMemory {
+  memory: { key: string; value: Json; updatedAt: string }[];
+  seen: { stepId: string; count: number }[];
 }

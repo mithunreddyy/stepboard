@@ -94,6 +94,18 @@ function BranchesField({ value, onChange }: { value: Json | undefined; onChange:
   );
 }
 
+/** The browser's own list of IANA time zones, as typing suggestions. */
+function TimeZoneList({ id }: { id: string }) {
+  const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+  return (
+    <datalist id={id}>
+      {["UTC", ...zones.filter((z) => z !== "UTC")].map((z) => (
+        <option key={z} value={z} />
+      ))}
+    </datalist>
+  );
+}
+
 /** Dispatches to the right editor for the field kind. */
 export function FieldEditor({ field, value, onChange, workflows, currentWorkflowId }: FieldProps) {
   const id = `field-${field.key}`;
@@ -144,8 +156,33 @@ export function FieldEditor({ field, value, onChange, workflows, currentWorkflow
     case "branches":
       control = <BranchesField value={value} onChange={onChange} />;
       break;
+    case "workflows": {
+      // None checked means every workflow, so a new workflow is watched without editing this one.
+      const chosen = Array.isArray(value) ? value.map(String) : [];
+      const toggle = (wid: string, on: boolean) => onChange(on ? [...chosen, wid] : chosen.filter((x) => x !== wid));
+      const others = workflows.filter((w) => w.id !== currentWorkflowId);
+      control = (
+        <fieldset id={id} className="workflow-checks">
+          <legend className="visually-hidden">{field.label}</legend>
+          {others.length === 0 && <p className="field-help">No other workflows yet.</p>}
+          {others.map((w) => (
+            <label key={w.id} className="check">
+              <input type="checkbox" checked={chosen.includes(w.id)} onChange={(e) => toggle(w.id, e.target.checked)} />
+              <span>{w.name}</span>
+            </label>
+          ))}
+          <p className="field-help">{chosen.length ? `Watching ${chosen.length} of ${others.length}.` : "None checked: watching every workflow."}</p>
+        </fieldset>
+      );
+      break;
+    }
     default:
-      control = <input id={id} className={`input ${field.template ? "mono" : ""}`} value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} />;
+      control = (
+        <>
+          <input id={id} className={`input ${field.template ? "mono" : ""}`} value={String(value ?? "")} list={field.suggest ? `${id}-suggest` : undefined} onChange={(e) => onChange(e.target.value)} />
+          {field.suggest === "timezones" && <TimeZoneList id={`${id}-suggest`} />}
+        </>
+      );
   }
   return (
     <div className="field">

@@ -3,24 +3,48 @@
  * approvals inbox via the URL hash so views survive a reload and the back button works.
  */
 import { ReactFlowProvider } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.ts";
 import { ApprovalsView } from "./components/ApprovalsView.tsx";
 import { ComposerDialog } from "./components/ComposerDialog.tsx";
-import { Sidebar } from "./components/Sidebar.tsx";
+import { ReportView } from "./components/ReportView.tsx";
+import { SecretsView } from "./components/SecretsView.tsx";
+import { Sidebar, SidebarToggle } from "./components/Sidebar.tsx";
 import { Workspace } from "./components/Workspace.tsx";
 import { useLive } from "./lib/live.ts";
+import { useMediaQuery } from "./lib/media.ts";
 import type { CatalogStep, Health, WorkflowSummary } from "./types.ts";
 
 /** Parsed hash route. */
-type Route = { view: "board"; id: string | null } | { view: "approvals" };
+type Route = { view: "board"; id: string | null } | { view: "approvals" } | { view: "secrets" } | { view: "report"; runId: string };
 
-/** Reads the current route from `#/w/<id>` or `#/approvals`. */
+/** Reads the current route from `#/w/<id>`, `#/approvals` or `#/secrets`. */
 function readRoute(): Route {
   const h = window.location.hash;
   if (h.startsWith("#/approvals")) return { view: "approvals" };
+  if (h.startsWith("#/secrets")) return { view: "secrets" };
+  const report = /^#\/runs\/([\w-]+)\/report/.exec(h);
+  if (report) return { view: "report", runId: report[1]! };
   const m = /^#\/w\/([\w-]+)/.exec(h);
   return { view: "board", id: m ? m[1]! : null };
+}
+
+/** Reads a saved preference; storage can be blocked (private modes), which must not break the board. */
+function readPref(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** Saves a preference when storage allows it. */
+function writePref(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage blocked: the choice lasts for this page only */
+  }
 }
 
 /** The application root. */
@@ -31,6 +55,34 @@ export function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [route, setRoute] = useState<Route>(readRoute);
   const [drawer, setDrawer] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => readPref("stepboard.sidebar") === "collapsed");
+  const [peek, setPeek] = useState(false);
+  const isDesktop = useMediaQuery("(min-width: 1100px)");
+  const peekTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const toggleButton = useRef<HTMLDivElement>(null);
+  /** Collapses or pins the desktop sidebar and remembers the choice across reloads. */
+  const toggleCollapsed = useCallback(() => {
+    clearTimeout(peekTimer.current);
+    setPeek(false);
+    setCollapsed((c) => {
+      writePref("stepboard.sidebar", c ? "expanded" : "collapsed");
+      return !c;
+    });
+  }, []);
+  /**
+   * Hover on the toggle or the peeking sidebar. Entering opens after 150 ms (a pass-by doesn't);
+   * leaving closes after 300 ms, so the pointer can cross from the toggle to the sidebar.
+   */
+  const peekHover = useCallback((inside: boolean) => {
+    clearTimeout(peekTimer.current);
+    peekTimer.current = setTimeout(() => setPeek(inside), inside ? 150 : 300);
+  }, []);
+  /** Escape in a peek: close now and hand focus back to the toggle. */
+  const closePeek = useCallback(() => {
+    clearTimeout(peekTimer.current);
+    setPeek(false);
+    toggleButton.current?.querySelector("button")?.focus();
+  }, []);
   const [composer, setComposer] = useState(false);
   const [pending, setPending] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
@@ -99,10 +151,24 @@ export function App() {
   /** The routed main view; ReactFlowProvider is keyed by workflow so each board starts fresh. */
   const main = useMemo(() => {
     if (route.view === "approvals") return <ApprovalsView onCountChange={setPendingStable} openMenu={() => setDrawer(true)} />;
+    if (route.view === "secrets") return <SecretsView openMenu={() => setDrawer(true)} />;
+    if (route.view === "report") return <ReportView runId={route.runId} health={health} openMenu={() => setDrawer(true)} />;
     if (!ready || !currentId)
       return (
         <div className="workspace-message">
-          {loadError ? "The board needs the StepBoard server. Start it with npm run dev." : workflows?.length === 0 ? "Describe a workflow or start a blank one from the left." : "Loading…"}
+          {loadError ? (
+            <>
+              <h2 className="serif-heading">The server isn't answering</h2>
+              <p>Start it with npm run dev, then reload this page.</p>
+            </>
+          ) : workflows?.length === 0 ? (
+            <>
+              <h2 className="serif-heading">An empty board</h2>
+              <p>Describe a workflow or start a blank one from the left.</p>
+            </>
+          ) : (
+            <p role="status">Loading…</p>
+          )}
         </div>
       );
     return (
@@ -129,24 +195,47 @@ export function App() {
   }, [route, ready, currentId, catalog, workflows, loadError, refreshList, loadAll, openWorkflow, notify, setPendingStable, health]);
 
   return (
-    <div className="app">
+    <div className={`app ${collapsed ? "is-collapsed" : ""}`}>
+      {collapsed && isDesktop && (
+        <div ref={toggleButton} className="sidebar-toggle-slot">
+          <SidebarToggle pending={pending} onPin={toggleCollapsed} onPeekHover={peekHover} />
+        </div>
+      )}
       <Sidebar
+        collapsed={collapsed}
+        peek={peek}
+        onPeekHover={peekHover}
+        onPeekClose={closePeek}
+        onToggleCollapsed={toggleCollapsed}
         workflows={workflows}
         loadError={loadError}
         currentId={currentId}
-        view={route.view}
+        view={route.view === "report" ? "board" : route.view}
         pendingApprovals={pending}
         health={health}
         open={drawer}
         onClose={() => setDrawer(false)}
-        onOpen={openWorkflow}
+        onOpen={(id) => {
+          setPeek(false);
+          openWorkflow(id);
+        }}
+        onSecrets={() => {
+          window.location.hash = "#/secrets";
+          setDrawer(false);
+          setPeek(false);
+        }}
         onApprovals={() => {
           window.location.hash = "#/approvals";
           setDrawer(false);
+          setPeek(false);
         }}
-        onNew={() => void createBlank()}
+        onNew={() => {
+          setPeek(false);
+          void createBlank();
+        }}
         onCompose={() => {
           setDrawer(false);
+          setPeek(false);
           setComposer(true);
         }}
         onRetry={() => void loadAll()}

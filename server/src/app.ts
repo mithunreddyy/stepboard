@@ -7,13 +7,18 @@ import { createServer, type Server } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
 import type { AiProvider } from "./ai/provider.ts";
 import { openDatabase } from "./db/database.ts";
-import { ApprovalRepo, RunRepo, SqliteStepCache, StatsRepo, WorkflowRepo } from "./db/repositories.ts";
+import { ApprovalRepo, MemoryRepo, RunRepo, SecretRepo, SeenRepo, SqliteStepCache, StatsRepo, TriggerStateRepo, WorkflowRepo } from "./db/repositories.ts";
 import type { WorkflowGraph } from "./engine/types.ts";
 import { createApi } from "./http/api.ts";
 import { sendJson } from "./http/router.ts";
 import { RunManager } from "./runs/run-manager.ts";
 import { createRegistry } from "./steps/registry.ts";
-import { CronTicker } from "./triggers/cron.ts";
+import { TriggerHub, type TriggerContext, type TriggerSource } from "./triggers/hub.ts";
+import { findEngine } from "./report/pdf.ts";
+import { FailureTrigger } from "./triggers/failure.ts";
+import { FolderTrigger } from "./triggers/folder.ts";
+import { PageTrigger } from "./triggers/page.ts";
+import { ScheduleTrigger } from "./triggers/schedule.ts";
 
 /** Options for building the app. */
 export interface AppOptions {
@@ -26,7 +31,12 @@ export interface AppOptions {
   concurrency?: number;
   cron?: boolean;
   composerModel?: string;
+  /** TeX engine for report PDFs; undefined looks one up on PATH, null turns PDFs off. */
+  pdfEngine?: string | null;
 }
+
+/** `/hooks/<workflow id>/<secret>`: the one route other sites' pages may call. */
+const SECRET_HOOK = /^\/hooks\/[^/]+\/[^/]+$/;
 
 /** Content types for the static files Vite produces. */
 const MIME: Record<string, string> = {
@@ -87,39 +97,68 @@ export function createApp(opts: AppOptions) {
   const approvals = new ApprovalRepo(db);
   const stats = new StatsRepo(db);
   const cache = new SqliteStepCache(db);
+  const secrets = new SecretRepo(db);
+  const triggerState = new TriggerStateRepo(db);
+  const memory = new MemoryRepo(db);
+  const seen = new SeenRepo(db);
   const registry = createRegistry();
-  const manager = new RunManager({ workflows, runs, approvals, stats, cache, registry, ai: opts.ai, concurrency: opts.concurrency });
+  const manager = new RunManager({ workflows, runs, approvals, stats, cache, registry, secrets, memory, seen, ai: opts.ai, concurrency: opts.concurrency });
   if (opts.examplesDir) seedExamples(workflows, opts.examplesDir);
   const recovered = manager.recover();
 
-  const api = createApi({ workflows, runs, approvals, cache, manager, registry, ai: opts.ai, composerModel: opts.composerModel });
-  const ticker = new CronTicker(
-    () =>
-      workflows
-        .list()
-        .filter((w) => w.enabled)
-        .flatMap((w) => {
-          const t = w.graph.nodes.find((n) => n.type === "trigger");
-          return t?.config.kind === "schedule" && typeof t.config.cron === "string" && t.config.cron.trim() ? [{ workflowId: w.id, cron: t.config.cron }] : [];
-        }),
-    (workflowId, at) => {
-      try {
-        // Nobody supplies input on a schedule, so start from the trigger's sample input.
-        const sample = workflows.get(workflowId)?.graph.nodes.find((n) => n.type === "trigger")?.config.sampleInput;
-        const base = sample && typeof sample === "object" && !Array.isArray(sample) ? sample : {};
-        manager.start({ workflowId, input: { ...base, scheduledAt: at.toISOString() }, trigger: "schedule" });
-      } catch (err) {
-        console.error(`Scheduled run of ${workflowId} failed to start:`, err);
-      }
+  const triggerContext: TriggerContext = {
+    state: triggerState,
+    start: (workflowId, input, trigger) => void manager.start({ workflowId, input, trigger }),
+    now: () => new Date(),
+    fetch: globalThis.fetch,
+  };
+  // `ticker` stays the schedule source so tests can drive it minute by minute.
+  const ticker = new ScheduleTrigger(triggerContext);
+  const folder = new FolderTrigger(triggerContext);
+  const page = new PageTrigger(triggerContext);
+  const failure = new FailureTrigger(triggerContext, {
+    workflow: (id) => workflows.get(id),
+    failedStep: (runId) => {
+      const failed = runs.events(runId).find((e) => e.type === "step.failed" && !e.data?.cancelled);
+      const run = failed && runs.get(runId);
+      return (failed && run?.graph.nodes.find((n) => n.id === failed.nodeId)?.name) ?? null;
     },
-  );
-  if (opts.cron !== false) ticker.start();
+  });
+  manager.subscribe((m) => {
+    if (m.kind === "run") failure.runFinished(m.run);
+  });
+  const sources: TriggerSource[] = [ticker, folder, page, failure];
+  const triggers = new TriggerHub(triggerContext, sources, () => workflows.list());
+  // With timers off (tests), sources still follow edits; they just never poll on their own.
+  if (opts.cron !== false) {
+    ticker.start();
+    folder.start();
+    page.start();
+    triggers.start();
+  } else triggers.sync();
+  // Runs cut off by a crash were marked interrupted before anything could listen; report them now.
+  for (const id of recovered.interrupted) {
+    const run = runs.get(id);
+    if (run) failure.runFinished(run);
+  }
+
+  const api = createApi({ workflows, runs, approvals, cache, manager, registry, secrets, memory, seen, triggers, triggerState, pdfEngine: opts.pdfEngine === undefined ? findEngine() : opts.pdfEngine, ai: opts.ai, composerModel: opts.composerModel });
 
   const server: Server = createServer(async (req, res) => {
     try {
+      // Secret hook URLs carry their own credential, so pages on any site may call them.
+      const secretHook = SECRET_HOOK.test(new URL(req.url ?? "/", "http://localhost").pathname);
+      if (secretHook) {
+        res.setHeader("access-control-allow-origin", "*");
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, { "access-control-allow-methods": "POST", "access-control-allow-headers": "content-type", "access-control-max-age": "600" });
+          res.end();
+          return;
+        }
+      }
       // Binding to 127.0.0.1 stops other machines, not other web pages: a site open in your
       // browser could still POST here. Browsers send Origin on such requests, so reject foreign ones.
-      if (req.method !== "GET" && req.method !== "HEAD" && !isLocalOrigin(req.headers.origin)) {
+      if (!secretHook && req.method !== "GET" && req.method !== "HEAD" && !isLocalOrigin(req.headers.origin)) {
         sendJson(res, 403, { error: "Cross-site requests are not allowed" });
         return;
       }
@@ -133,9 +172,9 @@ export function createApp(opts: AppOptions) {
     }
   });
 
-  /** Stops the ticker, interrupts active runs and closes the database. */
+  /** Stops the triggers, interrupts active runs and closes the database. */
   async function close(): Promise<void> {
-    ticker.stop();
+    triggers.stop();
     await manager.shutdown();
     // close() waits for open sockets; SSE streams never end on their own, so drop them first.
     const closed = new Promise<void>((r) => server.close(() => r()));
@@ -144,5 +183,5 @@ export function createApp(opts: AppOptions) {
     db.close();
   }
 
-  return { server, manager, workflows, runs, approvals, registry, recovered, ticker, close };
+  return { server, manager, workflows, runs, approvals, registry, secrets, triggerState, memory, seen, triggers, recovered, ticker, close };
 }

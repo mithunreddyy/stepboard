@@ -3,7 +3,7 @@
  * critical-path ranking that drives the scheduler.
  */
 import type { StepRegistry } from "./step-definition.ts";
-import { parseCron } from "../triggers/cron.ts";
+import { INTERVAL_UNITS, isTimeZone, parseCron } from "../triggers/cron.ts";
 import { analyseTemplates } from "./template.ts";
 import type { Edge, Issue, StepNode, WorkflowGraph } from "./types.ts";
 
@@ -125,15 +125,43 @@ export function checkCodeInputs(n: StepNode): Issue[] {
     .map((k) => ({ level: "warning" as const, nodeId: n.id, message: `'${n.name}' reads inputs.${k}, but its Inputs have no '${k}' field` }));
 }
 
+/** A bad or empty schedule would otherwise never fire, silently. */
+function checkSchedule(t: StepNode): Issue[] {
+  const issues: Issue[] = [];
+  const err = (message: string) => issues.push({ level: "error", nodeId: t.id, message });
+  const tz = t.config.timezone;
+  if (tz !== undefined && tz !== null && !(typeof tz === "string" && isTimeZone(tz))) err(`Unknown time zone '${String(tz)}'`);
+  if (t.config.scheduleType === "interval") {
+    const amount = Number(t.config.everyAmount);
+    if (!Number.isInteger(amount) || amount < 1 || amount > 1000) err("Schedule: every must be 1 to 1000");
+    if (!INTERVAL_UNITS.includes(String(t.config.everyUnit ?? ""))) err("Schedule: every unit must be minutes, hours, days or weeks");
+    return issues;
+  }
+  try {
+    parseCron(String(t.config.cron ?? ""));
+  } catch (e) {
+    err(`Schedule: ${(e as Error).message}`);
+  }
+  return issues;
+}
+
 /** Step ids must be usable as `steps.<id>` in expressions. */
 const ID_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Names read as `secrets.<name>` anywhere in a step's config strings. */
+function secretRefs(config: unknown): Set<string> {
+  const out = new Set<string>();
+  const text = JSON.stringify(config ?? null);
+  for (const m of text.matchAll(/\bsecrets\s*\.\s*([a-z0-9_]+)/g)) out.add(m[1]!);
+  return out;
+}
 
 /**
  * Full static validation. Errors block a run; warnings are shown on the board.
  * Checks: ids, unknown types, single trigger, dangling edges, branch handles, cycles,
  * reachability, template syntax, and that every `steps.X` reference points upstream.
  */
-export function validateGraph(graph: WorkflowGraph, registry: StepRegistry): Issue[] {
+export function validateGraph(graph: WorkflowGraph, registry: StepRegistry, secretNames?: Set<string>): Issue[] {
   const issues: Issue[] = [];
   const seen = new Set<string>();
   for (const n of graph.nodes) {
@@ -163,14 +191,7 @@ export function validateGraph(graph: WorkflowGraph, registry: StepRegistry): Iss
   }
   for (const t of triggers) {
     if ((index.incoming.get(t.id) ?? []).length) issues.push({ level: "error", nodeId: t.id, message: "The trigger cannot have incoming edges" });
-    if (t.config.kind === "schedule") {
-      // A bad or empty schedule would otherwise never fire, silently.
-      try {
-        parseCron(String(t.config.cron ?? ""));
-      } catch (e) {
-        issues.push({ level: "error", nodeId: t.id, message: `Schedule: ${(e as Error).message}` });
-      }
-    }
+    if (t.config.kind === "schedule") issues.push(...checkSchedule(t));
   }
 
   const { cyclic } = topologicalOrder(index);
@@ -183,8 +204,10 @@ export function validateGraph(graph: WorkflowGraph, registry: StepRegistry): Iss
     const def = registry.get(n.type);
     if (!def) continue;
     if (n.type === "code") issues.push(...checkCodeInputs(n));
+    if (def.validate) issues.push(...def.validate(n).map((i) => ({ ...i, nodeId: i.nodeId ?? n.id })));
     const { errors, refs } = analyseTemplates(n.config, def.rawKeys);
     for (const err of errors) issues.push({ level: "error", nodeId: n.id, message: err });
+    if (secretNames) for (const name of secretRefs(n.config)) if (!secretNames.has(name)) issues.push({ level: "error", nodeId: n.id, message: `Unknown secret '${name}'` });
     if (!cyclic.length) {
       const up = ancestors(index, n.id);
       for (const r of refs) {

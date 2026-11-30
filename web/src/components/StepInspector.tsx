@@ -2,8 +2,10 @@
  * Right-hand inspector for the selected step: name, generated form fields, retry/error policy,
  * caching, and validation problems.
  */
-import type { CatalogStep, Issue, Json, JsonObject, StepNode, WorkflowSummary } from "../types.ts";
+import type { CatalogStep, Issue, Json, JsonObject, StepNode, TriggerStatus, WorkflowSummary } from "../types.ts";
 import { FieldEditor } from "./FieldEditor.tsx";
+import { MemoryPanel } from "./MemoryPanel.tsx";
+import { TriggerPanel } from "./TriggerStatus.tsx";
 
 /** Props for the inspector. */
 interface Props {
@@ -14,6 +16,7 @@ interface Props {
   workflowId: string;
   onChange: (next: StepNode) => void;
   onDelete: () => void;
+  triggerStatus: TriggerStatus | null;
 }
 
 /** Step types whose cache behaviour is controlled by their own `cache` config field. */
@@ -22,7 +25,7 @@ const CONFIG_CACHED = new Set(["llm", "ai_route", "http"]);
 const PURE = new Set(["transform", "code", "condition", "output"]);
 
 /** Edits one step. Every change is applied immediately; the board autosaves. */
-export function StepInspector({ step, def, issues, workflows, workflowId, onChange, onDelete }: Props) {
+export function StepInspector({ step, def, issues, workflows, workflowId, onChange, onDelete, triggerStatus }: Props) {
   const mine = issues.filter((i) => i.nodeId === step.id);
   /** Updates one config key. */
   const setConfig = (key: string, value: Json) => onChange({ ...step, config: { ...step.config, [key]: value } as JsonObject });
@@ -39,6 +42,7 @@ export function StepInspector({ step, def, issues, workflows, workflowId, onChan
         </p>
       </div>
       {def && <p className="step-description">{def.description}</p>}
+      {step.type === "trigger" && <TriggerPanel workflowId={workflowId} config={step.config} status={triggerStatus} />}
 
       {mine.length > 0 && (
         <ul className="issue-list">
@@ -50,9 +54,11 @@ export function StepInspector({ step, def, issues, workflows, workflowId, onChan
         </ul>
       )}
 
-      {def?.fields.map((f) => (
-        <FieldEditor key={f.key} field={f} value={step.config[f.key]} onChange={(v) => setConfig(f.key, v)} workflows={workflows} currentWorkflowId={workflowId} />
+      {def?.fields.filter((f) => !f.when || Object.entries(f.when).every(([k, vals]) => vals.includes(String(step.config[k] ?? def.defaults[k] ?? "")))).map((f) => (
+        <FieldEditor key={f.key} field={f} value={step.config[f.key] ?? f.fallback} onChange={(v) => setConfig(f.key, v)} workflows={workflows} currentWorkflowId={workflowId} />
       ))}
+
+      {(step.type === "remember" || step.type === "only_new") && <MemoryPanel workflowId={workflowId} stepId={step.id} stepType={step.type} />}
 
       {def?.retryable && (
         <fieldset className="policy">
