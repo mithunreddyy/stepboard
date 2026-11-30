@@ -54,6 +54,7 @@ export interface ExecutorOptions {
   /** Pre-known results (fork / recovery). */
   seed?: ReadonlyMap<string, CachedResult>;
   runChild?(workflowId: string, input: Json, signal: AbortSignal): Promise<Json>;
+  startChild?(workflowId: string, input: Json): string;
   waitForApproval?(nodeId: string, message: string, details: Json, signal: AbortSignal): Promise<ApprovalDecision>;
 }
 
@@ -306,6 +307,10 @@ export class RunExecutor {
       memory: this.memory,
       files: this.opts.files ?? {},
       log: (message) => this.opts.emit({ type: "step.log", nodeId: node.id, data: { message } }),
+      startChild: (workflowId, input) => {
+        if (!this.opts.startChild) throw new Error("Child runs are not available here");
+        return this.opts.startChild(workflowId, input);
+      },
       runChild: (workflowId, input) => {
         if (!this.opts.runChild) throw new Error("Child runs are not available here");
         clearTimeout(timer); // child runs manage their own step timeouts

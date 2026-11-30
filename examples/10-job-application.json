@@ -1,0 +1,237 @@
+{
+  "id": "wf_job_application",
+  "name": "Job application",
+  "description": "Child of Job search: drafts a cover letter for one strong match and asks you in Approvals. Approve means you'll apply through the link; nothing is submitted for you.",
+  "graph": {
+    "files": [
+      "resume"
+    ],
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Strong match",
+        "config": {
+          "kind": "manual",
+          "sampleInput": {
+            "item": {
+              "job": {
+                "slug": "sample",
+                "title": "Data Engineer",
+                "company": "Acme",
+                "location": "Pune",
+                "work_mode": "onsite",
+                "apply_url": "https://example.com",
+                "description": "Build pipelines."
+              },
+              "score": 80,
+              "reasons": [
+                "fits"
+              ],
+              "missing_skills": []
+            },
+            "index": 0
+          }
+        },
+        "position": {
+          "x": 60,
+          "y": 200
+        }
+      },
+      {
+        "id": "seen",
+        "type": "condition",
+        "name": "Already sent?",
+        "config": {
+          "test": "{{ contains(memory.carded ?? [], input.item.job.slug) }}"
+        },
+        "position": {
+          "x": 320,
+          "y": 200
+        }
+      },
+      {
+        "id": "dup",
+        "type": "transform",
+        "name": "Already sent",
+        "config": {
+          "value": "already sent"
+        },
+        "position": {
+          "x": 580,
+          "y": 60
+        }
+      },
+      {
+        "id": "mark",
+        "type": "remember",
+        "name": "Mark as sent",
+        "config": {
+          "key": "carded",
+          "mode": "append",
+          "value": "{{ input.item.job.slug }}",
+          "keepLast": 2000
+        },
+        "position": {
+          "x": 580,
+          "y": 300
+        }
+      },
+      {
+        "id": "letter",
+        "type": "llm",
+        "name": "Cover letter",
+        "config": {
+          "prompt": "Write a cover letter of under 200 words for this job, in the first person, as the candidate. Use only facts from the resume and the job post below; never invent experience, employers or numbers. Plain text, no placeholders.\n\nResume:\n{{ files.resume.text }}\n\nJob: {{ input.item.job.title }} at {{ input.item.job.company }}\n{{ input.item.job.description }}",
+          "system": "",
+          "json": false,
+          "schema": null,
+          "model": "",
+          "temperature": 0.4,
+          "cache": false
+        },
+        "position": {
+          "x": 840,
+          "y": 300
+        },
+        "retry": {
+          "attempts": 1,
+          "backoffMs": 1000
+        },
+        "onError": "continue"
+      },
+      {
+        "id": "ok",
+        "type": "approval",
+        "name": "Apply?",
+        "config": {
+          "message": "{{ input.item.job.title }} at {{ input.item.job.company }} ({{ input.item.score }}/100)",
+          "details": {
+            "location": "{{ input.item.job.location }} ({{ input.item.job.work_mode }})",
+            "salary": "{{ input.item.job.salary }}",
+            "experience_asked": "{{ input.item.job.experience_years_min }}",
+            "why": "{{ input.item.reasons }}",
+            "missing_skills": "{{ input.item.missing_skills }}",
+            "cover_letter": "{{ steps.letter.error ? 'Could not write a letter: ' + steps.letter.error.message : steps.letter.text }}",
+            "apply_here": "{{ input.item.job.apply_url }}"
+          }
+        },
+        "position": {
+          "x": 1100,
+          "y": 300
+        }
+      },
+      {
+        "id": "applied",
+        "type": "remember",
+        "name": "Record: applying",
+        "config": {
+          "key": "applied",
+          "mode": "append",
+          "value": {
+            "title": "{{ input.item.job.title }}",
+            "company": "{{ input.item.job.company }}",
+            "apply_url": "{{ input.item.job.apply_url }}",
+            "decided_at": "{{ now() }}"
+          },
+          "keepLast": 500
+        },
+        "position": {
+          "x": 1360,
+          "y": 220
+        }
+      },
+      {
+        "id": "passed",
+        "type": "remember",
+        "name": "Record: passed",
+        "config": {
+          "key": "passed",
+          "mode": "append",
+          "value": {
+            "title": "{{ input.item.job.title }}",
+            "company": "{{ input.item.job.company }}",
+            "apply_url": "{{ input.item.job.apply_url }}",
+            "decided_at": "{{ now() }}"
+          },
+          "keepLast": 500
+        },
+        "position": {
+          "x": 1360,
+          "y": 380
+        }
+      },
+      {
+        "id": "result",
+        "type": "output",
+        "name": "Decision",
+        "config": {
+          "value": {
+            "decision": "{{ steps.ok.decision }}",
+            "cover_letter": "{{ steps.letter.text ?? null }}"
+          }
+        },
+        "position": {
+          "x": 1620,
+          "y": 300
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_seen",
+        "source": "start",
+        "target": "seen",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_seen_dup",
+        "source": "seen",
+        "target": "dup",
+        "sourceHandle": "true"
+      },
+      {
+        "id": "e_seen_mark",
+        "source": "seen",
+        "target": "mark",
+        "sourceHandle": "false"
+      },
+      {
+        "id": "e_mark_letter",
+        "source": "mark",
+        "target": "letter",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_letter_ok",
+        "source": "letter",
+        "target": "ok",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_ok_applied",
+        "source": "ok",
+        "target": "applied",
+        "sourceHandle": "approve"
+      },
+      {
+        "id": "e_ok_passed",
+        "source": "ok",
+        "target": "passed",
+        "sourceHandle": "reject"
+      },
+      {
+        "id": "e_applied_result",
+        "source": "applied",
+        "target": "result",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_passed_result",
+        "source": "passed",
+        "target": "result",
+        "sourceHandle": null
+      }
+    ]
+  }
+}

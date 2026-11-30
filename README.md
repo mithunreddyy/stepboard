@@ -39,8 +39,8 @@ ollama pull qwen3.5:9b
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. Seven example workflows are loaded on first start; two of them
-(Tagline, Stock score) are child workflows that the fan-out examples call. For a single
+Open http://127.0.0.1:5173. Ten example workflows are loaded on first start; four of them
+(Tagline, Stock score, Job score, Job application) are child workflows that others call. For a single
 process serving the built board on http://127.0.0.1:4317:
 
 ```bash
@@ -142,6 +142,29 @@ companies) and every workflow that uses it reads the new version after you repla
 - Renaming a file updates the workflows that link it. Files are stored beside the database in a
   `files` folder; only text the library or a stored run still uses is kept.
 
+## Job search
+
+Three example workflows look for jobs for you and leave the applying to you:
+
+- **Job search** runs every 3 hours. It asks [freehire](https://freehire.me)'s public API for the
+  newest postings matching its filters, drops stale postings and ones that share no skill with
+  your resume, skips postings it has already seen, and has your local model score up to 20 new
+  ones from 0 to 100 (any beyond 20 in one run are not scored later; the run log says how many). Each posting scoring at least `min_score` (70) goes on to Job application.
+- **Job score** scores one posting against the skills, years and titles read from your resume.
+- **Job application** writes a short cover letter from your resume and the posting, then asks you
+  in Approvals: the card shows the score, reasons, missing skills, salary when the posting has
+  one, the letter and the link to apply. If the letter can't be written, the card still appears
+  and says so. Approving records the job under `applied` in the workflow's memory (rejecting, under
+  `passed`); nothing is submitted for you. A posting never gets a second card.
+
+To use it, upload your resume on the Files page under the name `resume`, then turn Job search on.
+To change what it looks for, edit the trigger's input: `category`, `countries` (two-letter codes,
+comma separated), `work_mode`, `employment_type`, `posted_within_days` and `min_score`. Valid
+values are listed at `https://freehire.me/api/v1/jobs/facets`; a value freehire doesn't recognise
+fails the run instead of returning everything. freehire's API is free for personal,
+non-commercial use. Job search's trigger is set to skip a start while a run is still going, and it
+hands strong matches to Job application without waiting, so it finishes in minutes.
+
 ## Checked AI output
 
 With JSON output on, an AI Prompt step can declare the shape it expects as a JSON Schema. An answer
@@ -186,12 +209,12 @@ npm test
 npm run typecheck
 ```
 
-206 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
+226 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
 priority order, retries, timeouts, the sandbox, approvals releasing their slot, seeding), the
 API (CRUD with version conflicts, approvals, crash recovery, smart fork, webhooks, map fan-out),
 the Composer (repair loop, dry run, JSON repair), cron and catch-up, the folder and page
 triggers, secret webhook URLs, secret redaction, workflow memory and Only new items, failure handlers,
-schema-checked AI answers, time zones and daylight saving, the PDF reader and the Files library (frozen versions, Read file, the Composer's file previews), and run reports (layout by shape, LaTeX escaping, CSV quoting, downloads). They use a mock model, so they need no
+schema-checked AI answers, time zones and daylight saving, the PDF reader and the Files library (frozen versions, Read file, the Composer's file previews), skipping overlapping runs, Map without waiting, the job search workflows against a stand-in freehire, and run reports (layout by shape, LaTeX escaping, CSV quoting, downloads). They use a mock model, so they need no
 Ollama.
 
 ## Limits

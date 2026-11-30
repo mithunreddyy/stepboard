@@ -1,0 +1,302 @@
+{
+  "id": "wf_job_search",
+  "name": "Job search",
+  "enabled": false,
+  "description": "Every 3 hours: new postings from freehire matching the trigger's filters, scored against your resume; strong matches go to Approvals with a cover letter. Upload your resume as 'resume' on the Files page, then turn this on.",
+  "graph": {
+    "files": [
+      "resume"
+    ],
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Every 3 hours",
+        "config": {
+          "kind": "schedule",
+          "scheduleType": "interval",
+          "everyAmount": 3,
+          "everyUnit": "hours",
+          "timezone": "UTC",
+          "cron": "",
+          "catchUp": true,
+          "overlap": "skip",
+          "sampleInput": {
+            "api_base": "https://freehire.me/api/v1",
+            "category": "data_engineering",
+            "countries": "in,jp",
+            "work_mode": "onsite,remote",
+            "employment_type": "full_time",
+            "posted_within_days": 3,
+            "min_score": 70
+          }
+        },
+        "position": {
+          "x": 60,
+          "y": 200
+        }
+      },
+      {
+        "id": "fetch",
+        "type": "http",
+        "name": "Fetch jobs",
+        "config": {
+          "method": "GET",
+          "url": "{{ input.api_base }}/agent/jobs/search?category={{ encode(input.category) }}&countries={{ encode(input.countries) }}&work_mode={{ encode(input.work_mode) }}&employment_type={{ encode(input.employment_type) }}&posted_within_days={{ input.posted_within_days }}&limit=30&sort=posted_at&description_format=text",
+          "headers": {
+            "User-Agent": "stepboard/job-search/1.0 (personal use)"
+          },
+          "body": null,
+          "allowAnyStatus": false,
+          "cache": false
+        },
+        "position": {
+          "x": 320,
+          "y": 200
+        },
+        "retry": {
+          "attempts": 2,
+          "backoffMs": 2000
+        }
+      },
+      {
+        "id": "trim",
+        "type": "code",
+        "name": "Check and trim",
+        "config": {
+          "inputs": {
+            "body": "{{ steps.fetch.body }}"
+          },
+          "code": "/** \"1900000 to 3400000 INR per year\", or null when the posting has no salary. */\nfunction salaryOf(e) {\n  if (e.salary_min == null && e.salary_max == null) return null;\n  const range = e.salary_min != null && e.salary_max != null ? e.salary_min + \" to \" + e.salary_max : String(e.salary_min ?? e.salary_max);\n  return range + (e.salary_currency ? \" \" + e.salary_currency : \"\") + (e.salary_period ? \" per \" + e.salary_period : \"\");\n}\n// The HTTP step cuts bodies over 200 000 characters, and a cut body is no longer JSON.\nif (typeof inputs.body !== \"object\" || inputs.body === null) throw new Error(\"freehire's answer was too large and got cut off; lower limit in Fetch jobs\");\nconst body = inputs.body;\nconst meta = body.meta || {};\nconst ignored = Array.isArray(meta.ignored_params) ? meta.ignored_params : [];\nif (ignored.length) throw new Error(\"freehire ignored these filters: \" + ignored.map((p) => (p && p.param) || p).join(\", \"));\nconst rows = Array.isArray(body.data) ? body.data : [];\nconst jobs = rows.map((j) => ({\n  slug: j.public_slug,\n  title: String(j.title || \"\").trim(),\n  company: String(j.company || \"\").trim(),\n  location: j.location || \"\",\n  work_mode: j.work_mode || \"\",\n  skills: Array.isArray(j.skills) ? j.skills : [],\n  stale: !!(j.reality && (j.reality.class === \"stale\" || j.reality.fake_freshness)),\n  experience_years_min: (j.enrichment && j.enrichment.experience_years_min) || null,\n  seniority: (j.enrichment && j.enrichment.seniority) || null,\n  salary: salaryOf(j.enrichment || {}),\n  apply_url: j.apply_url || j.url || \"\",\n  posted_at: j.posted_at || null,\n  description: String(j.description || \"\").slice(0, 6000),\n}));\nconsole.log(\"Read the newest \" + jobs.length + \" of \" + (meta.total || jobs.length) + \" matching postings\");\nreturn { jobs };",
+          "timeoutMs": 5000
+        },
+        "position": {
+          "x": 580,
+          "y": 200
+        }
+      },
+      {
+        "id": "resume",
+        "type": "read_file",
+        "name": "Read resume",
+        "config": {
+          "file": "resume",
+          "describe": "List my skills as lowercase hyphenated tags (like python, apache-spark, sql), my total years of professional experience, and my recent job titles.",
+          "schema": {
+            "type": "object",
+            "required": [
+              "skills",
+              "years",
+              "titles"
+            ],
+            "properties": {
+              "skills": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "years": {
+                "type": "number"
+              },
+              "titles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "model": ""
+        },
+        "position": {
+          "x": 580,
+          "y": 380
+        }
+      },
+      {
+        "id": "fit",
+        "type": "code",
+        "name": "Drop poor fits",
+        "config": {
+          "inputs": {
+            "jobs": "{{ steps.trim.jobs }}",
+            "skills": "{{ steps.resume.data.skills }}"
+          },
+          "code": "const mine = new Set((inputs.skills || []).map((s) => String(s).toLowerCase()));\nlet stale = 0;\nlet unrelated = 0;\nconst kept = [];\nfor (const job of inputs.jobs || []) {\n  if (job.stale) { stale++; continue; }\n  const shared = job.skills.filter((s) => mine.has(String(s).toLowerCase())).length;\n  if (!shared) { unrelated++; continue; }\n  kept.push({ ...job, shared });\n}\nkept.sort((a, b) => b.shared - a.shared);\nif (stale + unrelated) console.log(\"Dropped \" + (stale + unrelated) + \" postings: \" + stale + \" stale or fake, \" + unrelated + \" with no shared skills\");\nreturn { kept, dropped: stale + unrelated };",
+          "timeoutMs": 5000
+        },
+        "position": {
+          "x": 840,
+          "y": 200
+        }
+      },
+      {
+        "id": "new",
+        "type": "only_new",
+        "name": "Only new",
+        "config": {
+          "items": "{{ steps.fit.kept }}",
+          "identity": "slug"
+        },
+        "position": {
+          "x": 1100,
+          "y": 200
+        }
+      },
+      {
+        "id": "top",
+        "type": "code",
+        "name": "Top 20",
+        "config": {
+          "inputs": {
+            "fresh": "{{ steps.new.new }}",
+            "resume": "{{ steps.resume.data }}"
+          },
+          "code": "const fresh = inputs.fresh || [];\nconst picked = fresh.slice(0, 20);\nif (fresh.length > 20) console.log((fresh.length - 20) + \" more new postings were not scored (20 per run)\");\nreturn { items: picked.map((job) => ({ job, resume: inputs.resume })) };",
+          "timeoutMs": 5000
+        },
+        "position": {
+          "x": 1360,
+          "y": 200
+        }
+      },
+      {
+        "id": "score",
+        "type": "map",
+        "name": "Score",
+        "config": {
+          "items": "{{ steps.top.items }}",
+          "workflowId": "wf_job_score",
+          "concurrency": 2,
+          "maxItems": 20,
+          "wait": true
+        },
+        "position": {
+          "x": 1620,
+          "y": 200
+        }
+      },
+      {
+        "id": "strong",
+        "type": "code",
+        "name": "Strong matches",
+        "config": {
+          "inputs": {
+            "results": "{{ steps.score.results }}",
+            "min": "{{ input.min_score }}"
+          },
+          "code": "const results = inputs.results || [];\nconst failed = results.filter((r) => r && r.error);\nif (results.length && failed.length === results.length) throw new Error(\"Scoring failed for every posting: \" + failed[0].error);\nfor (const r of failed) console.log(\"Could not score \" + r.job.title + \" at \" + r.job.company + \": \" + r.error);\nconst matches = results.filter((r) => r && !r.error && typeof r.score === \"number\" && r.score >= Number(inputs.min || 70));\nreturn { matches, scored: results.length - failed.length, titles: matches.map((m) => m.job.title + \" at \" + m.job.company + \" (\" + m.score + \")\") };",
+          "timeoutMs": 5000
+        },
+        "position": {
+          "x": 1880,
+          "y": 200
+        }
+      },
+      {
+        "id": "apply",
+        "type": "map",
+        "name": "Draft applications",
+        "config": {
+          "items": "{{ steps.strong.matches }}",
+          "workflowId": "wf_job_application",
+          "concurrency": 2,
+          "maxItems": 20,
+          "wait": false
+        },
+        "position": {
+          "x": 2140,
+          "y": 200
+        }
+      },
+      {
+        "id": "summary",
+        "type": "output",
+        "name": "Summary",
+        "config": {
+          "value": {
+            "fetched": "{{ len(steps.trim.jobs) }}",
+            "dropped": "{{ steps.fit.dropped }}",
+            "new": "{{ steps.new.counts.new }}",
+            "scored": "{{ steps.strong.scored }}",
+            "matched": "{{ len(steps.strong.matches) }}",
+            "matches": "{{ steps.strong.titles }}"
+          }
+        },
+        "position": {
+          "x": 2400,
+          "y": 200
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_fetch",
+        "source": "start",
+        "target": "fetch",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_fetch_trim",
+        "source": "fetch",
+        "target": "trim",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_start_resume",
+        "source": "start",
+        "target": "resume",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_trim_fit",
+        "source": "trim",
+        "target": "fit",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_resume_fit",
+        "source": "resume",
+        "target": "fit",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_fit_new",
+        "source": "fit",
+        "target": "new",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_new_top",
+        "source": "new",
+        "target": "top",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_top_score",
+        "source": "top",
+        "target": "score",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_score_strong",
+        "source": "score",
+        "target": "strong",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_strong_apply",
+        "source": "strong",
+        "target": "apply",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_apply_summary",
+        "source": "apply",
+        "target": "summary",
+        "sourceHandle": null
+      }
+    ]
+  }
+}

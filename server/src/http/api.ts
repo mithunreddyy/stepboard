@@ -412,7 +412,9 @@ export function createApi(d: ApiDeps): Router {
 
   r.on("GET", "/api/workflows/:id/trigger", (req) => {
     if (!d.workflows.get(req.params.id!)) throw new HttpError(404, "Workflow not found");
-    return d.triggers?.status(req.params.id!) ?? { kind: "manual", lastCheckedAt: null, lastFiredAt: null, lastError: null, detail: {} };
+    const status = d.triggers?.status(req.params.id!) ?? { kind: "manual", lastCheckedAt: null, lastFiredAt: null, lastError: null, detail: {} };
+    const skippedAt = d.manager.lastSkipped(req.params.id!);
+    return skippedAt ? { ...status, detail: { ...status.detail, skippedAt } } : status;
   });
 
   r.on("GET", "/api/workflows/:id/hook-secret", (req) => {

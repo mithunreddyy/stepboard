@@ -26,6 +26,15 @@ import { seenToCommit } from "../steps/memory.ts";
 import type { FileRepo } from "../files/repo.ts";
 import type { ApprovalRepo, MemoryRepo, RunRecord, RunRepo, SecretRepo, SeenRepo, SqliteStepCache, StatsRepo, WorkflowRepo } from "../db/repositories.ts";
 import { ConflictError, NotFoundError } from "../db/repositories.ts";
+import { SKIPPABLE_TRIGGERS } from "../triggers/failure.ts";
+
+/** An automatic start refused because the workflow says to skip while a run is going. */
+export class SkippedError extends Error {
+  status = 409;
+  constructor() {
+    super("Skipped: a run of this workflow was still going");
+  }
+}
 
 /** Deepest allowed chain of map child runs. */
 const MAX_MAP_DEPTH = 5;
@@ -75,6 +84,14 @@ interface ActiveRun {
 
 /** Coordinates runs; one instance per server. */
 export class RunManager {
+  /** When each workflow last had an automatic start skipped (kept in memory only). */
+  private skipped = new Map<string, string>();
+
+  /** When an automatic start of this workflow was last skipped, or null. */
+  lastSkipped(workflowId: string): string | null {
+    return this.skipped.get(workflowId) ?? null;
+  }
+
   private deps: RunManagerDeps;
   private active = new Map<string, ActiveRun>();
   private seqs = new Map<string, number>();
@@ -174,6 +191,11 @@ export class RunManager {
   start(opts: StartOptions): RunRecord {
     const wf = this.deps.workflows.get(opts.workflowId);
     if (!wf) throw new NotFoundError(`Workflow ${opts.workflowId} not found`);
+    const overlap = wf.graph.nodes.find((n) => n.type === "trigger")?.config.overlap;
+    if (!opts.existingRunId && overlap === "skip" && SKIPPABLE_TRIGGERS.includes(opts.trigger ?? "manual") && this.deps.runs.activeCount(wf.id) > 0) {
+      this.skipped.set(wf.id, new Date().toISOString());
+      throw new SkippedError();
+    }
     const graph = opts.graph ?? wf.graph;
     let run: RunRecord;
     if (opts.existingRunId) {
@@ -219,6 +241,10 @@ export class RunManager {
       weightOf: this.weightFor(wf.id),
       emit: (e) => this.record(run, e),
       runChild: (workflowId, input, signal) => this.runChild(run.id, workflowId, input, signal, run.model),
+      startChild: (workflowId, input) => {
+        this.checkDepth(run.id);
+        return this.start({ workflowId, input, trigger: "map", parentRunId: run.id, model: run.model }).id;
+      },
       waitForApproval: (nodeId, message, details, signal) => this.waitForApproval(run, nodeId, message, details, signal),
     });
     const entry: ActiveRun = { executor, waiting: 0, done: Promise.resolve(null as never) };
@@ -266,10 +292,7 @@ export class RunManager {
 
   /** Starts a child run for `map` and propagates cancellation; rejects if the child does not succeed. */
   private async runChild(parentRunId: string, workflowId: string, input: Json, signal: AbortSignal, model: string | null): Promise<Json> {
-    // Workflows can map into each other (A maps B maps A); cap the nesting instead of recursing forever.
-    let depth = 0;
-    for (let id: string | null = parentRunId; id; id = this.deps.runs.get(id)?.parentRunId ?? null) depth++;
-    if (depth >= MAX_MAP_DEPTH) throw new Error(`Map steps are nested ${depth} levels deep; the limit is ${MAX_MAP_DEPTH}. Check for workflows that map into each other.`);
+    this.checkDepth(parentRunId);
     const child = this.start({ workflowId, input, trigger: "map", parentRunId, model });
     /** Cancels the child when the parent is aborted. */
     const onAbort = () => this.active.get(child.id)?.executor.cancel();
@@ -281,6 +304,13 @@ export class RunManager {
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
+  }
+
+  /** Workflows can map into each other (A maps B maps A); cap the nesting instead of recursing forever. */
+  private checkDepth(parentRunId: string): void {
+    let depth = 0;
+    for (let id: string | null = parentRunId; id; id = this.deps.runs.get(id)?.parentRunId ?? null) depth++;
+    if (depth >= MAX_MAP_DEPTH) throw new Error(`Map steps are nested ${depth} levels deep; the limit is ${MAX_MAP_DEPTH}. Check for workflows that map into each other.`);
   }
 
   /** Opens an approval request and returns a promise settled by `decide` (or rejected on abort). */

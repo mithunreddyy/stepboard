@@ -12,6 +12,9 @@ import { triggerConfig, triggerKind, type TriggerContext, type TriggerSource, ty
 /** Run triggers that start without a person pressing Run. */
 export const AUTOMATIC_TRIGGERS = ["schedule", "folder", "page", "webhook"];
 
+/** Starts a trigger's "skip" overlap setting applies to: every automatic start, handlers included. */
+export const SKIPPABLE_TRIGGERS = [...AUTOMATIC_TRIGGERS, "failure"];
+
 /** Run ids remembered per handler to avoid dispatching the same failure twice. */
 const DISPATCHED_KEPT = 500;
 

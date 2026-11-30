@@ -1,0 +1,124 @@
+{
+  "id": "wf_job_score",
+  "name": "Job score",
+  "description": "Child of Job search: scores one posting against the resume fields, 0 to 100, with reasons and missing skills.",
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger",
+        "name": "Posting",
+        "config": {
+          "kind": "manual",
+          "sampleInput": {
+            "item": {
+              "job": {
+                "title": "Data Engineer",
+                "company": "Acme",
+                "location": "Pune",
+                "work_mode": "onsite",
+                "skills": [
+                  "python",
+                  "spark"
+                ],
+                "description": "Build pipelines."
+              },
+              "resume": {
+                "skills": [
+                  "python"
+                ],
+                "years": 3,
+                "titles": [
+                  "Data Engineer"
+                ]
+              }
+            },
+            "index": 0
+          }
+        },
+        "position": {
+          "x": 60,
+          "y": 200
+        }
+      },
+      {
+        "id": "score",
+        "type": "llm",
+        "name": "Score",
+        "config": {
+          "prompt": "Score how well this candidate fits this job, from 0 to 100. Be strict and honest: give 70 or more only when the candidate has most of the required skills and the seniority fits.\n\nCandidate:\n{{ json(input.item.resume) }}\n\nJob:\nTitle: {{ input.item.job.title }}\nCompany: {{ input.item.job.company }}\nLocation: {{ input.item.job.location }} ({{ input.item.job.work_mode }})\nSkills: {{ join(input.item.job.skills, ', ') }}\nSeniority: {{ input.item.job.seniority ?? 'not stated' }}\nExperience asked: {{ input.item.job.experience_years_min ?? 'not stated' }} years\n\n{{ input.item.job.description }}\n\nReturn JSON with score, up to 3 short reasons, and missing_skills.",
+          "system": "",
+          "json": true,
+          "schema": {
+            "type": "object",
+            "required": [
+              "score",
+              "reasons",
+              "missing_skills"
+            ],
+            "properties": {
+              "score": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "reasons": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "missing_skills": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "model": "",
+          "temperature": 0,
+          "cache": true
+        },
+        "position": {
+          "x": 320,
+          "y": 200
+        },
+        "onError": "continue"
+      },
+      {
+        "id": "result",
+        "type": "output",
+        "name": "Result",
+        "config": {
+          "value": {
+            "job": "{{ input.item.job }}",
+            "score": "{{ steps.score.data.score }}",
+            "reasons": "{{ steps.score.data.reasons ?? [] }}",
+            "missing_skills": "{{ steps.score.data.missing_skills ?? [] }}",
+            "error": "{{ steps.score.error.message ?? null }}"
+          }
+        },
+        "position": {
+          "x": 580,
+          "y": 200
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_score",
+        "source": "start",
+        "target": "score",
+        "sourceHandle": null
+      },
+      {
+        "id": "e_score_result",
+        "source": "score",
+        "target": "result",
+        "sourceHandle": null
+      }
+    ]
+  }
+}

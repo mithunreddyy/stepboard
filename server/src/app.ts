@@ -13,7 +13,7 @@ import type { WorkflowGraph } from "./engine/types.ts";
 import { FileRepo } from "./files/repo.ts";
 import { createApi } from "./http/api.ts";
 import { sendJson } from "./http/router.ts";
-import { RunManager } from "./runs/run-manager.ts";
+import { RunManager, SkippedError } from "./runs/run-manager.ts";
 import { createRegistry } from "./steps/registry.ts";
 import { TriggerHub, type TriggerContext, type TriggerSource } from "./triggers/hub.ts";
 import { findEngine } from "./report/pdf.ts";
@@ -68,16 +68,44 @@ function serveStatic(dir: string, urlPath: string, res: import("node:http").Serv
 }
 
 /** Imports example workflows when the database has none. Examples may reference each other by id. */
-function seedExamples(workflows: WorkflowRepo, dir: string): void {
-  if (!existsSync(dir) || workflows.list().length) return;
+type Example = { id?: string; name: string; description?: string; graph: WorkflowGraph; enabled?: boolean };
+
+/** The example workflows in `dir`, in file order; unreadable files are skipped with a warning. */
+function readExamples(dir: string): Example[] {
+  if (!existsSync(dir)) return [];
+  const out: Example[] = [];
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".json")).sort()) {
     try {
-      const data = JSON.parse(readFileSync(join(dir, f), "utf8")) as { id?: string; name: string; description?: string; graph: WorkflowGraph };
-      workflows.create(data);
+      out.push(JSON.parse(readFileSync(join(dir, f), "utf8")) as Example);
     } catch (err) {
       console.warn(`Skipping example ${f}: ${(err as Error).message}`);
     }
   }
+  return out;
+}
+
+/** Creates one example; `"enabled": false` in its file keeps its trigger off. */
+function createExample(workflows: WorkflowRepo, e: Example): void {
+  const { enabled, ...data } = e;
+  const wf = workflows.create(data);
+  if (enabled === false) workflows.update(wf.id, { enabled: false });
+}
+
+/** Loads every example into an empty database. */
+function seedExamples(workflows: WorkflowRepo, dir: string): void {
+  if (workflows.list().length) return;
+  for (const e of readExamples(dir)) createExample(workflows, e);
+}
+
+/** Adds the examples with these ids that the database lacks; returns the ids it created. */
+export function addExamples(workflows: WorkflowRepo, dir: string, ids: string[]): string[] {
+  const added: string[] = [];
+  for (const e of readExamples(dir)) {
+    if (!e.id || !ids.includes(e.id) || workflows.get(e.id)) continue;
+    createExample(workflows, e);
+    added.push(e.id);
+  }
+  return added;
 }
 
 /**
@@ -115,7 +143,14 @@ export function createApp(opts: AppOptions) {
 
   const triggerContext: TriggerContext = {
     state: triggerState,
-    start: (workflowId, input, trigger) => void manager.start({ workflowId, input, trigger }),
+    start: (workflowId, input, trigger) => {
+      try {
+        manager.start({ workflowId, input, trigger });
+      } catch (err) {
+        // A skip is the workflow's own setting, shown on its trigger card; not an error.
+        if (!(err instanceof SkippedError)) throw err;
+      }
+    },
     now: () => new Date(),
     fetch: globalThis.fetch,
   };

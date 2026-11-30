@@ -188,6 +188,12 @@ export class RunRepo {
     });
   }
 
+  /** How many of a workflow's runs are queued, running or waiting. */
+  activeCount(workflowId: string): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM runs WHERE workflow_id = ? AND status IN ('queued', 'running', 'waiting')").get(workflowId) as { n: number };
+    return Number(row.n);
+  }
+
   /** Runs currently in one of the given states (used for crash recovery). */
   listByStatus(statuses: RunStatus[]): RunRecord[] {
     const q = `SELECT * FROM runs WHERE status IN (${statuses.map(() => "?").join(",")})`;

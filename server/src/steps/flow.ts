@@ -37,8 +37,9 @@ export const mapStep: StepDefinition = {
     { key: "workflowId", label: "Workflow to run per item", kind: "workflow" },
     { key: "concurrency", label: "Parallel children", kind: "number" },
     { key: "maxItems", label: "Max items", kind: "number" },
+    { key: "wait", label: "Wait for the runs", kind: "boolean", help: "Off: start the runs and continue at once; their results are not collected.", fallback: true },
   ],
-  defaults: () => ({ items: "{{ input.items }}", workflowId: "", concurrency: 3, maxItems: 50 }),
+  defaults: () => ({ items: "{{ input.items }}", workflowId: "", concurrency: 3, maxItems: 50, wait: true }),
   handles: () => null,
   cacheable: () => false,
   retryable: false,
@@ -51,6 +52,11 @@ export const mapStep: StepDefinition = {
     const max = Math.max(1, Number(config.maxItems) || 50);
     const items = config.items.slice(0, max);
     if (config.items.length > max) ctx.log(`Only the first ${max} of ${config.items.length} items are processed`);
+    if (config.wait === false) {
+      const started = items.map((item, index) => ({ runId: ctx.startChild(workflowId, { item, index } as Json), item }));
+      ctx.log(`Started ${started.length} runs without waiting`);
+      return { output: { started, count: started.length } as Json };
+    }
     const results = await mapLimit(items, Number(config.concurrency) || 3, (item, index) => ctx.runChild(workflowId, { item, index } as Json));
     return { output: { count: results.length, results } };
   },

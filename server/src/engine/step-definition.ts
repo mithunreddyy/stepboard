@@ -51,6 +51,8 @@ export interface StepContext {
   ai: AiProvider;
   /** Starts a child run of another workflow and resolves with its output (used by `map`). */
   runChild(workflowId: string, input: Json): Promise<Json>;
+  /** Starts a child run of another workflow without waiting for it; returns its run id. */
+  startChild(workflowId: string, input: Json): string;
   /** The workflow's memory (Remember and Only new items). */
   memory: StepMemory;
   /** The workflow's linked files, as this run froze them. */

@@ -26,7 +26,14 @@ function host(url: string): string {
 }
 
 /** One sentence for the card and the inspector. Errors win, because they need action. */
+/** The trigger's status sentence, plus when a start was last skipped because a run was going. */
 export function triggerSentence(status: TriggerStatus | null, config: JsonObject, workflowId: string): string {
+  const base = baseSentence(status, config, workflowId);
+  const skipped = status?.detail?.skippedAt;
+  return typeof skipped === "string" ? `${base} Skipped at ${dayClock(skipped)}: a run was still going.` : base;
+}
+
+function baseSentence(status: TriggerStatus | null, config: JsonObject, workflowId: string): string {
   const kind = String(config.kind ?? "manual");
   if (status?.lastError) return status.lastError;
   switch (kind) {
