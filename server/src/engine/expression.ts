@@ -494,13 +494,19 @@ export function evaluate(src: string, scope: Record<string, unknown>): Json {
  * Lists the step ids an expression reads through `steps.<id>` or `steps["<id>"]`.
  * Used by the validator to reject references to steps that are not upstream.
  */
-/** `steps.<id>.<field>` reads with a literal field, as `{ step, field }` pairs. */
-export function collectStepFields(src: string): { step: string; field: string }[] {
-  const out: { step: string; field: string }[] = [];
+/** `steps.<id>.<field>` reads with a literal field, as `{ step, field }` pairs (`sub` for `steps.<id>.<field>.<sub>`). */
+export function collectStepFields(src: string): { step: string; field: string; sub?: string }[] {
+  const out: { step: string; field: string; sub?: string }[] = [];
+  const stepOf = (a: Ast): string | null => (a.k === "member" && a.obj.k === "id" && a.obj.name === "steps" && a.prop.k === "lit" && typeof a.prop.v === "string" ? a.prop.v : null);
   const walk = (a: Ast): void => {
     if (a.k === "member") {
       const o = a.obj;
-      if (o.k === "member" && o.obj.k === "id" && o.obj.name === "steps" && o.prop.k === "lit" && typeof o.prop.v === "string" && a.prop.k === "lit" && typeof a.prop.v === "string") out.push({ step: o.prop.v, field: a.prop.v });
+      const step = stepOf(o);
+      if (step && a.prop.k === "lit" && typeof a.prop.v === "string") out.push({ step, field: a.prop.v });
+      if (o.k === "member" && o.prop.k === "lit" && typeof o.prop.v === "string" && a.prop.k === "lit" && typeof a.prop.v === "string") {
+        const outer = stepOf(o.obj);
+        if (outer) out.push({ step: outer, field: o.prop.v, sub: a.prop.v });
+      }
       walk(a.obj);
       walk(a.prop);
     } else if (a.k === "call") a.args.forEach(walk);

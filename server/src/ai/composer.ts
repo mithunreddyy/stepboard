@@ -136,6 +136,16 @@ Example:
 {"name":"Triage feedback","description":"Classify feedback and draft a reply","nodes":[{"id":"start","type":"trigger","name":"Feedback received","config":{"kind":"webhook","sampleInput":{"text":"The app crashes on login"}}},{"id":"route","type":"ai_route","name":"Classify","config":{"text":"{{ input.text }}","branches":[{"name":"bug","description":"Something is broken"},{"name":"other","description":"Anything else"}]}},{"id":"reply","type":"llm","name":"Draft reply","config":{"prompt":"Write a short apology for this bug report: {{ input.text }}"}},{"id":"result","type":"output","name":"Result","config":{"value":{"category":"{{ steps.route.branch }}","reply":"{{ steps.reply.text ?? 'No reply needed' }}"}}}],"edges":[{"source":"start","target":"route","handle":null},{"source":"route","target":"reply","handle":"bug"},{"source":"route","target":"result","handle":"other"},{"source":"reply","target":"result","handle":null}]}${filesSection(files)}`;
 }
 
+/** Trigger kinds models write for the real ones (cron is the most common slip). */
+const TRIGGER_ALIASES: Record<string, string> = {
+  cron: "schedule", scheduled: "schedule", timer: "schedule", interval: "schedule", daily: "schedule", time: "schedule",
+  hook: "webhook", http: "webhook", api: "webhook", post: "webhook",
+  file: "folder", files: "folder", watch: "folder",
+  url: "page", web: "page", "page-change": "page", page_change: "page",
+  error: "failure", "on-failure": "failure", on_failure: "failure",
+  button: "manual", none: "manual", start: "manual",
+};
+
 /** Turns arbitrary text into a valid step id. */
 function slug(text: string, fallback: string): string {
   const s = text.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").replace(/^(\d)/, "_$1");
@@ -182,6 +192,7 @@ export function normalise(raw: unknown, registry: StepRegistry): { name: string;
       used.add(id);
       rename.set(original, id);
       const given = (n.config && typeof n.config === "object" ? n.config : {}) as JsonObject;
+      if (type === "trigger" && typeof given.kind === "string") given.kind = TRIGGER_ALIASES[given.kind.toLowerCase()] ?? given.kind;
       const config = { ...(def?.defaults() ?? {}), ...(fixBraces(given, def?.rawKeys ?? []) as JsonObject) };
       return { id, type, name: str(n, "name", "label") || def?.label || type, config, position: { x: 0, y: 0 } };
     });
@@ -216,6 +227,16 @@ export function normalise(raw: unknown, registry: StepRegistry): { name: string;
   const trigger = nodes.find((n) => n.type === "trigger")!;
   for (const n of nodes) {
     if (n.id !== trigger.id && !edges.some((e) => e.target === n.id)) edges.push({ id: `e_${trigger.id}_${n.id}_out`, source: trigger.id, target: n.id, sourceHandle: null });
+  }
+  // Models end each branch with its own Output step; one Output is allowed, so the branch ends
+  // become Transforms and a single Output takes whichever branch ran (skipped ones read as null).
+  const outputs = nodes.filter((n) => n.type === "output");
+  if (outputs.length > 1) {
+    for (const o of outputs) o.type = "transform";
+    let id = "result";
+    for (let i = 2; nodes.some((n) => n.id === id); i++) id = `result_${i}`;
+    nodes.push({ id, type: "output", name: "Result", config: { value: `{{ ${outputs.map((o) => `steps.${o.id}`).join(" ?? ")} }}` }, position: { x: 0, y: 0 } });
+    for (const o of outputs) edges.push({ id: `e_${o.id}_${id}_out`, source: o.id, target: id, sourceHandle: null });
   }
   return { name: str(obj, "name") || "Composed workflow", description: str(obj, "description"), graph: { nodes, edges } };
 }

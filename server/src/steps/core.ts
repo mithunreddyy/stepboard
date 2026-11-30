@@ -8,13 +8,16 @@ import type { Json } from "../engine/types.ts";
 import { runUserCode } from "../sandbox/code-runner.ts";
 
 /** Entry point. The executor completes it directly with the run input; `run` is never called. */
+/** How a workflow can start. */
+export const TRIGGER_KINDS = ["manual", "webhook", "schedule", "folder", "page", "failure"];
+
 export const triggerStep: StepDefinition = {
   type: "trigger",
   label: "Trigger",
   category: "Trigger",
   description: "Starts the workflow: by hand, from a webhook (POST /hooks/<workflow-id>), on a cron schedule, when a file lands in a folder, when a web page changes, or when another workflow's automatic run fails. The payload is available as {{ input }}.",
   fields: [
-    { key: "kind", label: "Starts on", kind: "select", options: ["manual", "webhook", "schedule", "folder", "page", "failure"] },
+    { key: "kind", label: "Starts on", kind: "select", options: TRIGGER_KINDS },
     { key: "watch", label: "Watch these workflows", kind: "workflows", help: "Runs when an automatic run (schedule, folder, page or webhook) of one of them fails. The run's details are the input.", when: { kind: ["failure"] } },
     { key: "scheduleType", label: "Repeat", kind: "select", options: ["cron", "interval"], help: "A cron schedule, or every so many minutes, hours, days or weeks.", when: { kind: ["schedule"] } },
     { key: "cron", label: "Cron schedule", kind: "text", help: "5 fields: minute hour day month weekday, e.g. */15 * * * *", when: { kind: ["schedule"], scheduleType: ["cron"] } },
@@ -48,6 +51,11 @@ export const triggerStep: StepDefinition = {
   ],
   // New schedules follow the server's own clock; saved triggers without a zone keep UTC.
   defaults: () => ({ kind: "manual", scheduleType: "cron", cron: "", everyAmount: 1, everyUnit: "hours", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, catchUp: false, overlap: "start", path: "", pattern: "*", url: "", everyMinutes: 30, textOnly: true, watch: [], sampleInput: {} }),
+  validate: (node) => {
+    const kinds = TRIGGER_KINDS;
+    const kind = node.config.kind;
+    return kind === undefined || kind === "" || kinds.includes(String(kind)) ? [] : [{ level: "error", nodeId: node.id, message: `Trigger kind '${String(kind)}' is not one of ${kinds.join(", ")}` }];
+  },
   handles: () => null,
   cacheable: () => false,
   retryable: false,

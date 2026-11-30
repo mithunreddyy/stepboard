@@ -37,6 +37,13 @@ function checkLlm(node: StepNode): Issue[] {
   return node.config.json === true ? checkSchemaField(node, node.config.schema, "Schema") : [];
 }
 
+/** The property names a JSON Schema object declares, or null when it declares none. */
+export function schemaFields(schema: Json | undefined): string[] | null {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return null;
+  const props = (schema as JsonObject).properties;
+  return props && typeof props === "object" && !Array.isArray(props) && Object.keys(props).length ? Object.keys(props) : null;
+}
+
 /** A prompt → text or JSON step. */
 export const llmStep: StepDefinition = {
   type: "llm",
@@ -64,6 +71,8 @@ export const llmStep: StepDefinition = {
   usesModel: true,
   retryable: true,
   baseWeightMs: 2500,
+  // With JSON output and a schema listing properties, `data` has exactly those fields.
+  dataFields: (node) => (node.config.json === true ? schemaFields(node.config.schema) : null),
   outputFields: () => ["text", "data", "model"],
   validate: checkLlm,
   /** Calls the model; parses JSON when requested and, with a schema, re-asks until it fits. */

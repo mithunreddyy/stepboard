@@ -160,3 +160,32 @@ test("Ollama receives the schema as format", async () => {
   assert.deepEqual(bodies[0]!.format, N_SCHEMA);
   assert.equal("format" in bodies[1]!, false);
 });
+
+test("Ollama falls back to schema-in-the-prompt when the model has no structured output", async () => {
+  const bodies: JsonObject[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+    const body = JSON.parse(String(init?.body)) as JsonObject;
+    bodies.push(body);
+    if (body.format !== undefined && body.model === "qwen3.5:9b") return new Response(JSON.stringify({ error: "structured output is unavailable" }), { status: 501 });
+    return new Response(JSON.stringify({ message: { content: '{"n":1}' } }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const ollama = new OllamaProvider("http://127.0.0.1:1", "qwen3.5:9b");
+    const first = await ollama.chat({ prompt: "Count", json: true, schema: N_SCHEMA });
+    assert.equal(first.text, '{"n":1}');
+    assert.equal(bodies.length, 2);
+    assert.equal("format" in bodies[1]!, false);
+    const userText = String(((bodies[1]!.messages as JsonObject[]).at(-1) as JsonObject).content);
+    assert.ok(userText.includes(JSON.stringify(N_SCHEMA)), userText);
+    // The model is remembered: the next call goes straight to the prompt-only form.
+    await ollama.chat({ prompt: "Again", json: true, schema: N_SCHEMA });
+    assert.equal(bodies.length, 3);
+    assert.equal("format" in bodies[2]!, false);
+    // Other models still get the schema as `format`.
+    await ollama.chat({ prompt: "Other", json: true, schema: N_SCHEMA, model: "granite4.2:8b" });
+    assert.deepEqual(bodies[3]!.format, N_SCHEMA);
+  } finally {
+    globalThis.fetch = real;
+  }
+});

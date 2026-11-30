@@ -177,12 +177,15 @@ hands strong matches to Job application without waiting, so it finishes in minut
 
 ## Checked AI output
 
-With JSON output on, an AI Prompt step can declare the shape it expects as a JSON Schema. An answer
+With JSON output on, an AI Prompt step can declare the shape it expects as a JSON Schema. Steps
+that read `steps.<id>.data.<field>` are checked against the schema's fields on the board. An answer
 that doesn't fit is asked again, up to twice, with the problems added to the prompt; then the step
 fails with them (its retry setting still applies). Checked keywords: `type`, `properties`,
 `required`, `additionalProperties: false`, `items`, `enum`, `minItems`, `maxItems`, `minLength`,
 `maxLength`, `minimum`, `maximum`. Other keywords are ignored, and the board says which. Ollama
-also receives the schema as its `format`, which steers the model.
+also receives the schema as its `format`, which steers the model; a model that answers
+"structured output is unavailable" (qwen3.5 on some Ollama versions) gets the schema in the prompt
+instead, and StepBoard remembers that for the model.
 
 ## Secrets
 
@@ -219,7 +222,7 @@ npm test
 npm run typecheck
 ```
 
-254 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
+259 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
 priority order, retries, timeouts, the sandbox, approvals releasing their slot, seeding), the
 API (CRUD with version conflicts, approvals, crash recovery, smart fork, webhooks, map fan-out),
 the Composer (repair loop, dry run, JSON repair), cron and catch-up, the folder and page

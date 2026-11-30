@@ -91,3 +91,59 @@ test("JSON-shaped text that ends in a template is valid and left alone", () => {
   assert.equal(fixBraces("{{{ a }}"), "{{ a }}");
   assert.equal(fixBraces('{"n": {{{ x }}}}'), '{"n": {{ x }}}');
 });
+
+test("an unknown trigger kind is an error naming the valid ones", () => {
+  const g = graph([step("start", "trigger", { kind: "timer" })], []);
+  assert.ok(validateGraph(g, createRegistry()).some((i) => i.level === "error" && i.message === "Trigger kind 'timer' is not one of manual, webhook, schedule, folder, page, failure"));
+});
+
+test("the Composer turns common trigger kind slips into the real kind", async () => {
+  const ai = new MockProvider();
+  ai.respondWith(
+    () => true,
+    () => JSON.stringify({ name: "Daily", nodes: [{ id: "start", type: "trigger", name: "Start", config: { kind: "cron", cron: "0 9 * * *", sampleInput: {} } }, { id: "result", type: "output", name: "Result", config: { value: "hi" } }], edges: [{ source: "start", target: "result", handle: null }] }),
+  );
+  const out = await composeWorkflow("Say hi every morning at nine", ai, createRegistry());
+  const trigger = out.graph.nodes.find((n) => n.type === "trigger")!.config;
+  assert.equal(trigger.kind, "schedule");
+  assert.equal(trigger.cron, "0 9 * * *");
+});
+
+test("the Composer merges one Output step per branch into a single Output", async () => {
+  const ai = new MockProvider();
+  ai.respondWith(
+    () => true,
+    () =>
+      JSON.stringify({
+        name: "Branchy",
+        nodes: [
+          { id: "start", type: "trigger", name: "Start", config: { sampleInput: { n: 5 } } },
+          { id: "check", type: "condition", name: "Big?", config: { test: "{{ input.n > 3 }}" } },
+          { id: "big", type: "output", name: "Big", config: { value: "big" } },
+          { id: "small", type: "output", name: "Small", config: { value: "small" } },
+        ],
+        edges: [
+          { source: "start", target: "check", handle: null },
+          { source: "check", target: "big", handle: "true" },
+          { source: "check", target: "small", handle: "false" },
+        ],
+      }),
+  );
+  const out = await composeWorkflow("Say big when n is more than three", ai, createRegistry());
+  assert.equal(out.attempts.length, 1, JSON.stringify(out.attempts));
+  assert.equal(out.tested, true);
+  const outputs = out.graph.nodes.filter((n) => n.type === "output");
+  assert.equal(outputs.length, 1);
+  assert.equal(outputs[0]!.config.value, "{{ steps.big ?? steps.small }}");
+  assert.deepEqual(out.graph.nodes.filter((n) => n.id === "big" || n.id === "small").map((n) => n.type), ["transform", "transform"]);
+});
+
+test("reading a data field an AI step's schema doesn't declare is an error", () => {
+  const schema = { type: "object", properties: { summary: { type: "string" }, popular: { type: "boolean" } } };
+  const g = (test: string, s: unknown = schema) =>
+    graph([step("start", "trigger"), step("ai", "llm", { prompt: "x", json: true, schema: s as JsonObject }), step("check", "condition", { test })], [edge("start", "ai"), edge("ai", "check")]);
+  const errs = (x: ReturnType<typeof g>) => validateGraph(x, createRegistry()).filter((i) => i.level === "error").map((i) => i.message);
+  assert.deepEqual(errs(g("{{ steps.ai.data.stars > 50000 }}")), ["Reads steps.ai.data.stars, but the JSON schema of 'ai' (AI Prompt) has summary, popular"]);
+  assert.deepEqual(errs(g("{{ steps.ai.data.popular }}")), []);
+  assert.deepEqual(errs(g("{{ steps.ai.data.stars }}", null)), []);
+});

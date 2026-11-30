@@ -49,23 +49,40 @@ export class OllamaProvider implements AiProvider {
     this.defaultModel = defaultModel;
   }
 
+  /** Models that answered "structured output is unavailable" (some builds, e.g. qwen3.5 on Ollama 0.40). */
+  private noStructuredOutput = new Set<string>();
+
   /** Sends one non-streaming chat request. */
   async chat(req: ChatRequest): Promise<ChatResponse> {
     const t0 = Date.now();
     const model = req.model || this.defaultModel;
+    const useFormat = !!req.schema && !this.noStructuredOutput.has(model);
+    let res = await this.post(req, model, useFormat);
+    if (useFormat && res.status === 501 && /structured output/i.test(res.error ?? "")) {
+      // The model can't be constrained; the schema goes into the prompt and StepBoard checks the answer.
+      this.noStructuredOutput.add(model);
+      res = await this.post(req, model, false);
+    }
+    if (!res.ok) throw new Error(`Ollama: ${res.error}`);
+    return { text: res.text, model, ms: Date.now() - t0 };
+  }
+
+  /** One /api/chat call; with `useFormat` off, a schema is described in the prompt instead. */
+  private async post(req: ChatRequest, model: string, useFormat: boolean): Promise<{ ok: boolean; status: number; error?: string; text: string }> {
+    const schemaHint = req.schema && !useFormat ? `\n\nThe JSON must match this JSON Schema:\n${JSON.stringify(req.schema)}` : "";
     const messages = [
       ...(req.system ? [{ role: "system", content: req.system }] : []),
-      { role: "user", content: req.prompt + (req.json ? JSON_NUDGE : "") },
+      { role: "user", content: req.prompt + (req.json ? JSON_NUDGE : "") + schemaHint },
     ];
     const res = await fetch(`${this.baseUrl}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, messages, stream: false, think: false, ...(req.schema ? { format: req.schema } : {}), options: { temperature: req.temperature ?? 0.2 } }),
+      body: JSON.stringify({ model, messages, stream: false, think: false, ...(useFormat ? { format: req.schema } : {}), options: { temperature: req.temperature ?? 0.2 } }),
       signal: req.signal,
     });
     const body = (await res.json().catch(() => ({}))) as { message?: { content?: string }; error?: string };
-    if (!res.ok || body.error) throw new Error(`Ollama: ${body.error ?? res.statusText}`);
-    return { text: body.message?.content ?? "", model, ms: Date.now() - t0 };
+    const ok = res.ok && !body.error;
+    return { ok, status: res.status, ...(ok ? {} : { error: body.error ?? res.statusText }), text: body.message?.content ?? "" };
   }
 
   /** Reads installed models from /api/tags. */

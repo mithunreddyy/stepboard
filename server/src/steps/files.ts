@@ -8,7 +8,7 @@ import { SUPPORTED_KEYWORDS } from "../ai/schema.ts";
 import { toText } from "../engine/expression.ts";
 import type { StepDefinition, StepResult } from "../engine/step-definition.ts";
 import type { Json } from "../engine/types.ts";
-import { checkSchemaField } from "./ai.ts";
+import { checkSchemaField, schemaFields } from "./ai.ts";
 
 /** Most characters of a file sent to the model. */
 export const MAX_MODEL_CHARS = 24_000;
@@ -27,6 +27,7 @@ export const readFileStep: StepDefinition = {
   ],
   defaults: () => ({ file: "", describe: "", schema: null, model: "" }),
   outputFields: () => ["text", "data", "file"],
+  dataFields: (node) => schemaFields(node.config.schema),
   handles: () => null,
   cacheable: () => true,
   usesModel: true,

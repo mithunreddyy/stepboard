@@ -90,6 +90,8 @@ export interface StepDefinition {
   baseWeightMs: number;
   /** The fields this step's output always has, or null when the shape depends on what it runs. */
   outputFields?(node: StepNode): string[] | null;
+  /** The fields of its output's `data`, when a schema fixes them; null when unknown. */
+  dataFields?(node: StepNode): string[] | null;
   /** Extra static checks for this step type, shown on the board. */
   validate?(node: StepNode): Issue[];
   /** Mixed into the cache key, for inputs that are not in the resolved config (a file's version). */

@@ -182,15 +182,23 @@ function fieldIssues(n: StepNode, rawKeys: readonly string[], graph: WorkflowGra
   const issues: Issue[] = [];
   const seen = new Set<string>();
   for (const expr of templateExpressions(n.config, rawKeys)) {
-    let reads: { step: string; field: string }[];
+    let reads: { step: string; field: string; sub?: string }[];
     try {
       reads = collectStepFields(expr);
     } catch {
       continue; // syntax errors are reported by analyseTemplates
     }
-    for (const { step, field } of reads) {
+    for (const { step, field, sub } of reads) {
       const target = graph.nodes.find((x) => x.id === step);
       const def = target && registry.get(target.type);
+      if (sub !== undefined) {
+        const data = field === "data" && target ? def?.dataFields?.(target) : null;
+        if (data && !data.includes(sub) && !seen.has(`${step}.data.${sub}`)) {
+          seen.add(`${step}.data.${sub}`);
+          issues.push({ level: "error", nodeId: n.id, message: `Reads steps.${step}.data.${sub}, but the JSON schema of '${target!.name}' (${def!.label}) has ${data.join(", ")}` });
+        }
+        continue;
+      }
       const fields = target && def?.outputFields?.(target);
       // `error` is what any step outputs when it fails with "Keep going on failure".
       if (!fields || fields.includes(field) || field === "error" || seen.has(`${step}.${field}`)) continue;
