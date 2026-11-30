@@ -1,16 +1,17 @@
 /**
- * One open workflow: the board, its toolbar, the inspector, run overlay and time-travel scrubber.
+ * One open workflow: the board with its floating controls, the step inspector on the right, and
+ * the run console docked underneath (timeline, overview and the time-travel scrubber).
  *
  * State ownership: React Flow's node/edge arrays are the editing source of truth (they carry
  * measured sizes React Flow needs). The StepBoard graph is derived from them for saving, and run
  * overlays reach the cards through BoardContext so they never touch the node objects.
  */
 import {
-  Controls,
   MiniMap,
   ReactFlow,
   useNodesInitialized,
   useReactFlow,
+  useViewport,
   type Connection,
   type Edge as FlowEdge,
   type EdgeChangeset,
@@ -18,16 +19,17 @@ import {
 } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, type LiveMessage } from "../api.ts";
-import { createStep, edgeId, fromFlow, handlesFor, toFlow, type StepFlowNode } from "../lib/graph.ts";
+import { createStep, edgeId, fromFlow, handlesFor, toFlow, uniqueStepId, type StepFlowNode } from "../lib/graph.ts";
 import { useLive } from "../lib/live.ts";
 import { useMediaQuery } from "../lib/media.ts";
 import { edgeStates, foldRun, formatMs } from "../lib/run-state.ts";
-import type { CatalogStep, Health, Insights, Issue, Json, RunDetail, RunEvent, RunSummary, StepNode, TriggerStatus, WorkflowDetail, WorkflowSummary } from "../types.ts";
+import type { CatalogStep, Health, Insights, Issue, Json, RunDetail, RunEvent, RunSummary, StepNode, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowSummary } from "../types.ts";
 import { Dialog } from "./Dialog.tsx";
 import { HighlightEdge } from "./HighlightEdge.tsx";
+import { CloseIcon, FitIcon, MinusIcon, PlayIcon, PlusIcon, RedoIcon, UndoIcon } from "./Icons.tsx";
 import { Menu } from "./Menu.tsx";
-import { RunPanel } from "./RunPanel.tsx";
-import { BoardContext, StepCard } from "./StepCard.tsx";
+import { RUN_STATUS_TEXT, RunConsole } from "./RunConsole.tsx";
+import { BoardContext, StepCard, type CardActions } from "./StepCard.tsx";
 import { StepInspector } from "./StepInspector.tsx";
 
 /** Props from the app shell. */
@@ -85,6 +87,36 @@ function mergeLive(run: RunDetail, buf: RecentLive): RunDetail {
 /** Category order for the "Add step" menu. */
 const CATEGORY_ORDER = ["Data", "Logic", "AI", "Integration", "Human", "Flow"];
 
+/** Settled board states kept for undo. */
+const HISTORY_LIMIT = 100;
+
+/** True when a key press belongs to a text field, whose own undo should win. */
+function isTextTarget(t: EventTarget | null): boolean {
+  return t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
+}
+
+/** Zoom out, level (click for 100%), zoom in and fit. Its own component so panning re-renders only it. */
+function ZoomIsland() {
+  const { zoom } = useViewport();
+  const flow = useReactFlow();
+  return (
+    <div className="island island-zoom" role="toolbar" aria-label="Zoom">
+      <button className="icon-btn" aria-label="Zoom out" title="Zoom out" onClick={() => void flow.zoomOut({ duration: 150 })}>
+        <MinusIcon />
+      </button>
+      <button className="zoom-level" aria-label={`Zoom ${Math.round(zoom * 100)}%, reset to 100%`} title="Reset to 100%" onClick={() => void flow.zoomTo(1, { duration: 150 })}>
+        {Math.round(zoom * 100)}%
+      </button>
+      <button className="icon-btn" aria-label="Zoom in" title="Zoom in" onClick={() => void flow.zoomIn({ duration: 150 })}>
+        <PlusIcon />
+      </button>
+      <button className="icon-btn" aria-label="Fit the board in view" title="Fit in view" onClick={() => void flow.fitView({ padding: "40px", minZoom: 0.15, duration: 300 })}>
+        <FitIcon />
+      </button>
+    </div>
+  );
+}
+
 /** The editor for one workflow. */
 export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted, onDuplicated, notify, openMenu, health }: Props) {
   const flow = useReactFlow<StepFlowNode, FlowEdge>();
@@ -99,8 +131,9 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
   const [edges, setEdges] = useState<FlowEdge[]>([]);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [save, setSave] = useState<SaveState>("saved");
-  const [tab, setTab] = useState<"step" | "runs">("step");
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleHeight, setConsoleHeight] = useState(300);
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [run, setRun] = useState<RunDetail | null>(null);
   const [scrub, setScrub] = useState<number | null>(null);
@@ -119,15 +152,17 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
   const version = useRef(0);
   const lastSaved = useRef("");
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Undo history: settled graph states as JSON, newest last. A restore is not a new edit.
+  const past = useRef<string[]>([]);
+  const future = useRef<string[]>([]);
+  const restoring = useRef(false);
+  const [, setHistoryTick] = useState(0);
 
   const selected = nodes.find((n) => n.selected)?.data.step ?? null;
   const selectedId = selected?.id ?? null;
   // Selecting a step (by mouse or keyboard) opens the inspector on it.
   useEffect(() => {
-    if (selectedId) {
-      setTab("step");
-      setSheetOpen(true);
-    }
+    if (selectedId) setSheetOpen(true);
   }, [selectedId]);
 
   /** Closes the inspector and returns focus to the selected card, or the Runs button. */
@@ -157,6 +192,8 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
       setIssues(wf.issues);
       version.current = wf.version;
       lastSaved.current = JSON.stringify(wf.graph);
+      past.current = [];
+      future.current = [];
       setSave("saved");
       setLoadError(null);
       setRuns(await api.runs(workflowId));
@@ -209,14 +246,75 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
     return () => clearTimeout(saveTimer.current);
   }, [graph, detail, persist]);
 
-  /** Opens a run in the inspector, fetching its journal. */
+  // Records a board state once edits settle, so a drag or a burst of typing is one undo step.
+  const graphText = useMemo(() => JSON.stringify(graph), [graph]);
+  const graphTextRef = useRef(graphText);
+  graphTextRef.current = graphText;
+  useEffect(() => {
+    if (!detail) return;
+    const t = setTimeout(() => {
+      if (restoring.current) {
+        restoring.current = false;
+        past.current[past.current.length - 1] = graphText;
+        return;
+      }
+      if (past.current.at(-1) === graphText) return;
+      past.current.push(graphText);
+      if (past.current.length > HISTORY_LIMIT) past.current.shift();
+      future.current = [];
+      setHistoryTick((n) => n + 1);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [graphText, detail]);
+
+  /** Puts the board back to a recorded state. */
+  const restore = useCallback((text: string) => {
+    const g = JSON.parse(text) as WorkflowGraph;
+    const f = toFlow(g);
+    restoring.current = true;
+    setNodes(f.nodes);
+    setEdges(f.edges);
+    setFiles(g.files);
+    setHistoryTick((n) => n + 1);
+  }, []);
+
+  /** Steps back one settled state. An edit that hasn't settled yet counts as the latest one. */
+  const undo = useCallback(() => {
+    if (past.current.at(-1) !== graphTextRef.current) past.current.push(graphTextRef.current);
+    if (past.current.length < 2) return;
+    future.current.push(past.current.pop()!);
+    restore(past.current.at(-1)!);
+  }, [restore]);
+
+  /** Re-applies the last undone state. */
+  const redo = useCallback(() => {
+    const next = future.current.pop();
+    if (next === undefined) return;
+    past.current.push(next);
+    restore(next);
+  }, [restore]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || isTextTarget(e.target)) return;
+      const key = e.key.toLowerCase();
+      if (key === "z" && !e.shiftKey) undo();
+      else if ((key === "z" && e.shiftKey) || key === "y") redo();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [undo, redo]);
+
+  /** Opens a run in the console, fetching its journal. */
   const openRun = useCallback(
     async (id: string | null) => {
       setScrub(null);
       if (!id) return setRun(null);
       try {
         setRun(mergeLive(await api.run(id), recent.current));
-        setTab("runs");
+        setConsoleOpen(true);
       } catch (e) {
         notify(`Couldn't open the run: ${(e as Error).message}`);
       }
@@ -241,7 +339,6 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
     }
   });
 
-  const maxSeq = run?.events.at(-1)?.seq ?? 0;
   /** Step views at the scrubber position (the whole journal when the scrubber is at the end). */
   const steps = useMemo(() => (run ? foldRun(run.events, scrub ?? Number.POSITIVE_INFINITY) : null), [run, scrub]);
   /** Live/dead/active state per wire for the overlay. */
@@ -261,8 +358,6 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
     });
   }, [edges, edgeView, showCritical, insights]);
 
-  /** Everything the cards read through BoardContext, memoised so drags do not re-render them all. */
-  const overlay = useMemo(() => ({ catalog, steps, issues, critical, showCritical, weights, trigger: triggerStatus, workflowId }), [catalog, steps, issues, critical, showCritical, weights, triggerStatus, workflowId]);
 
   // Folder and page triggers change state on the server's own timers, so the status is polled;
   // a save refreshes it at once so a new path or URL shows its first check quickly.
@@ -344,7 +439,6 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
       const step = createStep(def, new Set(nodes.map((n) => n.id)), { x: Math.round(center.x - 110), y: Math.round(center.y - 50) });
       setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), { id: step.id, type: "step", position: step.position, data: { step }, selected: true }]);
       setAddOpen(false);
-      setTab("step");
       setSheetOpen(true);
     },
     [flow, nodes],
@@ -391,7 +485,6 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
       const r = await api.startRun(workflowId, input, useCache, runModel || null);
       setRunDialog(false);
       await openRun(r.id);
-      setSheetOpen(true);
     } catch (e) {
       setRunInputError((e as Error).message);
     }
@@ -414,18 +507,51 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
     [run, persist, notify, openRun],
   );
 
-  /** Approves or rejects a waiting step from the run panel. */
+  /** Approves or rejects a waiting step from the console, with the reviewer's comment. */
   const decide = useCallback(
-    async (nodeId: string, decision: "approve" | "reject") => {
+    async (nodeId: string, decision: "approve" | "reject", comment: string) => {
       if (!run) return;
       try {
-        await api.decide(run.id, nodeId, decision, "");
+        await api.decide(run.id, nodeId, decision, comment.trim());
       } catch (e) {
         notify((e as Error).message);
       }
     },
     [run, notify],
   );
+
+  /** Copies a step (config and name, not wires) beside the original and selects the copy. */
+  const duplicate = useCallback((id: string) => {
+    setNodes((ns) => {
+      const src = ns.find((n) => n.id === id)?.data.step;
+      if (!src) return ns;
+      const name = `${src.name} copy`;
+      const step: StepNode = { ...structuredClone(src), id: uniqueStepId(name, new Set(ns.map((n) => n.id))), name, position: { x: src.position.x + 32, y: src.position.y + 48 } };
+      return [...ns.map((n) => ({ ...n, selected: false })), { id: step.id, type: "step", position: step.position, data: { step }, selected: true }];
+    });
+  }, []);
+
+  /** Selects a step and pans the board to it. */
+  const locate = useCallback(
+    (id: string) => {
+      setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id })));
+      const n = flow.getNode(id);
+      if (!n) return;
+      const w = n.measured?.width ?? 220;
+      const h = n.measured?.height ?? 100;
+      void flow.setCenter(n.position.x + w / 2, n.position.y + h / 2, { zoom: Math.max(flow.getZoom(), 0.9), duration: 300 });
+    },
+    [flow],
+  );
+
+  const runIsLive = !!run && ["queued", "running", "waiting"].includes(run.status);
+  /** What the toolbar over a selected card offers; re-running needs a finished run. */
+  const actions = useMemo<CardActions>(() => ({ duplicate, remove: deleteStep, fork: run && !runIsLive ? (id) => void fork(id) : null }), [duplicate, deleteStep, run, runIsLive, fork]);
+
+  /** Everything the cards read through BoardContext, memoised so drags do not re-render them all. */
+  const overlay = useMemo(() => ({ catalog, steps, issues, critical, showCritical, weights, trigger: triggerStatus, workflowId, actions }), [catalog, steps, issues, critical, showCritical, weights, triggerStatus, workflowId, actions]);
+  /** Step views at the end of the journal, whatever the scrubber shows: approvals act on now. */
+  const liveSteps = useMemo(() => (run ? (scrub === null ? steps : foldRun(run.events)) : null), [run, scrub, steps]);
 
   /** Renames the workflow (saved on blur). */
   const rename = useCallback(
@@ -461,132 +587,132 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
       </div>
     );
 
-  const errorCount = issues.filter((i) => i.level === "error").length;
-  const warnCount = issues.length - errorCount;
   const grouped = CATEGORY_ORDER.map((c) => ({ c, items: [...catalog.values()].filter((s) => s.category === c) })).filter((g) => g.items.length);
-  const live = run && ["queued", "running", "waiting"].includes(run.status);
   // AI steps can sit in this workflow or in workflows its Map steps call.
   const usesModels = graph.nodes.some((n) => catalog.get(n.type)?.category === "AI" || n.type === "map");
+
+  const errorCount = issues.filter((i) => i.level === "error").length;
+  const warnCount = issues.length - errorCount;
+  const canUndo = past.current.length > 1 || (past.current.length > 0 && past.current.at(-1) !== graphText);
+  const canRedo = future.current.length > 0;
+  const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
+
+  /** Resizes the console from its top edge with the pointer or the arrow keys. */
+  const resizeConsole = (next: number) => {
+    const room = document.querySelector(".workspace-main")?.getBoundingClientRect().height ?? 800;
+    setConsoleHeight(Math.round(Math.min(Math.max(next, 140), room - 160)));
+  };
 
   return (
     <BoardContext.Provider value={overlay}>
       <div className="workspace">
-        <header className="topbar">
-          <button className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
-            Workflows
-          </button>
-          <input className="title-input" aria-label="Workflow name" defaultValue={detail.name} key={detail.name} onBlur={(e) => void rename(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
-          <span className={`save-state save-${save}`} role="status">
-            {{ saved: `Saved, version ${version.current}`, saving: "Saving…", unsaved: "Unsaved changes", error: "Not saved" }[save]}
-          </span>
-          <div className="topbar-actions">
-            {issues.length > 0 && (
-              <button className={`btn ${errorCount ? "btn-warn" : "btn-quiet"}`} onClick={() => setIssuesOpen(true)}>
-                {errorCount ? `${errorCount} ${errorCount === 1 ? "problem" : "problems"}` : `${warnCount} ${warnCount === 1 ? "note" : "notes"}`}
-              </button>
-            )}
-            <button
-              ref={runsButton}
-              className={`btn btn-quiet runs-btn ${sheetOpen && tab === "runs" ? "is-on" : ""}`}
-              aria-pressed={sheetOpen && tab === "runs"}
-              onClick={() => {
-                if (sheetOpen && tab === "runs") return closeInspector();
-                setTab("runs");
-                setSheetOpen(true);
+        <div className="workspace-main">
+          <div className="board-area">
+            <div
+              className="board"
+              onKeyDownCapture={(e) => {
+                // React Flow would read Escape as "deselect"; with the inspector open it means "close it".
+                if (e.key === "Escape" && sheetOpen && (isPhone || isDesktop)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeInspector();
+                }
               }}
             >
-              Runs{runs.length ? ` ${runs.length}` : ""}
-            </button>
-            <Menu
-              label="More actions"
-              items={[
-                { label: "Tidy layout", onSelect: () => void tidy() },
-                { label: "Show slowest path", pressed: showCritical, onSelect: () => setShowCritical((v) => !v) },
-                { label: "Duplicate workflow", onSelect: async () => onDuplicated((await api.duplicateWorkflow(workflowId)).id) },
-                { label: "Delete workflow", danger: true, onSelect: () => void remove() },
-              ]}
-            />
-            <button className="btn btn-primary" onClick={openRunDialog}>
-              Run
-            </button>
-          </div>
-        </header>
+              <ReactFlow<StepFlowNode, FlowEdge>
+                nodes={nodes}
+                edges={viewEdges}
+                nodeTypes={NODE_TYPES}
+                edgeTypes={EDGE_TYPES}
+                defaultEdgeOptions={DEFAULT_EDGE}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                onConnect={onConnect}
+                isValidConnection={isValidConnection}
+                onBeforeDelete={onBeforeDelete}
+                onNodeClick={() => setSheetOpen(true)}
+                deleteKeyCode={["Backspace", "Delete"]}
+                fitView
+                fitViewOptions={{ padding: "40px", minZoom: 0.15 }}
+                minZoom={0.15}
+              >
+                <MiniMap pannable zoomable className="minimap" nodeColor="var(--mini-node)" maskColor="var(--mini-mask)" />
+              </ReactFlow>
 
-        <div className="workspace-main">
-          <div
-            className="board"
-            onKeyDownCapture={(e) => {
-              // React Flow would read Escape as "deselect"; with the inspector open it means "close it".
-              if (e.key === "Escape" && sheetOpen && (isPhone || isDesktop)) {
-                e.preventDefault();
-                e.stopPropagation();
-                closeInspector();
-              }
-            }}
-          >
-            <ReactFlow<StepFlowNode, FlowEdge>
-              nodes={nodes}
-              edges={viewEdges}
-              nodeTypes={NODE_TYPES}
-              edgeTypes={EDGE_TYPES}
-              defaultEdgeOptions={DEFAULT_EDGE}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              onConnect={onConnect}
-              isValidConnection={isValidConnection}
-              onBeforeDelete={onBeforeDelete}
-              onNodeClick={() => setSheetOpen(true)}
-              deleteKeyCode={["Backspace", "Delete"]}
-              fitView
-              fitViewOptions={{ padding: "40px", minZoom: 0.15 }}
-              minZoom={0.15}
-            >
-              <Controls showInteractive={false} />
-              <MiniMap pannable zoomable className="minimap" nodeColor="var(--mini-node)" maskColor="var(--mini-mask)" />
-            </ReactFlow>
-            <div className="board-tools">
-              <button className="btn" onClick={() => setAddOpen(true)}>
-                Add step
-              </button>
+              <div className="board-top">
+                <div className="island island-title">
+                  <button className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
+                    Workflows
+                  </button>
+                  <input className="title-input" aria-label="Workflow name" defaultValue={detail.name} key={detail.name} onBlur={(e) => void rename(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+                  <span className={`save-state save-${save}`} role="status">
+                    {{ saved: `Saved, v${version.current}`, saving: "Saving…", unsaved: "Unsaved", error: "Not saved" }[save]}
+                  </span>
+                </div>
+                <div className="island island-actions">
+                  {issues.length > 0 && (
+                    <button className={`btn ${errorCount ? "btn-warn" : "btn-quiet"}`} onClick={() => setIssuesOpen(true)}>
+                      {errorCount ? `${errorCount} ${errorCount === 1 ? "problem" : "problems"}` : `${warnCount} ${warnCount === 1 ? "note" : "notes"}`}
+                    </button>
+                  )}
+                  {run && !consoleOpen && (
+                    <button className={`run-chip status-${run.status}`} onClick={() => setConsoleOpen(true)} aria-label={`Open the console: run ${RUN_STATUS_TEXT[run.status]}`}>
+                      <span className={`pill pill-${run.status}`}>{RUN_STATUS_TEXT[run.status]}</span>
+                    </button>
+                  )}
+                  <button ref={runsButton} className={`btn btn-quiet runs-toggle ${consoleOpen ? "is-on" : ""}`} aria-pressed={consoleOpen} onClick={() => setConsoleOpen((v) => !v)}>
+                    Runs{runs.length ? ` ${runs.length}` : ""}
+                  </button>
+                  <Menu
+                    label="More actions"
+                    items={[
+                      { label: "Tidy layout", onSelect: () => void tidy() },
+                      { label: "Show slowest path", pressed: showCritical, onSelect: () => setShowCritical((v) => !v) },
+                      { label: "Duplicate workflow", onSelect: async () => onDuplicated((await api.duplicateWorkflow(workflowId)).id) },
+                      { label: "Delete workflow", danger: true, onSelect: () => void remove() },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <div className="board-bottom">
+                <ZoomIsland />
+                <div className="island island-command" role="toolbar" aria-label="Board">
+                  <button className="icon-btn" aria-label="Undo" title={`Undo (${mod}Z)`} disabled={!canUndo} onClick={undo}>
+                    <UndoIcon />
+                  </button>
+                  <button className="icon-btn" aria-label="Redo" title={`Redo (${mod}${mod === "⌘" ? "⇧Z" : "Y"})`} disabled={!canRedo} onClick={redo}>
+                    <RedoIcon />
+                  </button>
+                  <span className="island-rule" aria-hidden />
+                  <button className="btn btn-quiet" onClick={() => setAddOpen(true)}>
+                    <PlusIcon /> Add step
+                  </button>
+                  <button className="btn btn-primary" onClick={openRunDialog}>
+                    <PlayIcon size={14} /> Run
+                  </button>
+                </div>
+              </div>
             </div>
-            {run && (
-              <div className="run-bar">
-                <label htmlFor="scrub">Replay this run</label>
-                <input id="scrub" type="range" min={1} max={Math.max(1, maxSeq)} value={scrub ?? maxSeq} onChange={(e) => setScrub(Number(e.target.value) >= maxSeq ? null : Number(e.target.value))} />
-                <span className="scrub-pos">
-                  {scrub === null ? (live ? "Live" : "End") : `Event ${scrub} of ${maxSeq}`}
-                </span>
-                <button className="btn btn-quiet" onClick={() => void openRun(null)}>
-                  Hide run
+
+            <aside
+              className={`inspector ${sheetOpen ? "is-open" : ""}`}
+              aria-label="Inspector"
+              inert={(isPhone || isDesktop) && !sheetOpen}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && (isPhone || isDesktop) && !(e.target instanceof HTMLTextAreaElement)) {
+                  e.stopPropagation();
+                  closeInspector();
+                }
+              }}
+            >
+              <div className="inspector-head">
+                <h2>{selected ? (catalog.get(selected.type)?.label ?? "Step") : "Workflow"}</h2>
+                <button className="icon-btn sheet-close" aria-label="Close panel" onClick={closeInspector}>
+                  <CloseIcon />
                 </button>
               </div>
-            )}
-          </div>
-
-          <aside
-            className={`inspector ${sheetOpen ? "is-open" : ""}`}
-            aria-label="Inspector"
-            inert={(isPhone || isDesktop) && !sheetOpen}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && (isPhone || isDesktop) && !(e.target instanceof HTMLTextAreaElement)) {
-                e.stopPropagation();
-                closeInspector();
-              }
-            }}
-          >
-            <div className="tabs" role="tablist">
-              <button role="tab" aria-selected={tab === "step"} className={`tab ${tab === "step" ? "is-active" : ""}`} onClick={() => setTab("step")}>
-                Step
-              </button>
-              <button role="tab" aria-selected={tab === "runs"} className={`tab ${tab === "runs" ? "is-active" : ""}`} onClick={() => setTab("runs")}>
-                Runs{runs.length ? ` (${runs.length})` : ""}
-              </button>
-              <button className="icon-btn sheet-close" aria-label="Close panel" onClick={closeInspector}>
-                ×
-              </button>
-            </div>
-            {tab === "step" &&
-              (selected ? (
+              {selected ? (
                 <StepInspector
                   key={selected.id}
                   step={selected}
@@ -616,27 +742,65 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                     </p>
                   )}
                 </div>
-              ))}
-            {tab === "runs" && (
-              <RunPanel
+              )}
+            </aside>
+          </div>
+
+          {consoleOpen && (
+            <div className="console-dock" style={{ "--console-h": `${consoleHeight}px` } as React.CSSProperties}>
+              <div
+                className="console-resize"
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize the console"
+                aria-valuenow={consoleHeight}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp") resizeConsole(consoleHeight + 40);
+                  else if (e.key === "ArrowDown") resizeConsole(consoleHeight - 40);
+                  else return;
+                  e.preventDefault();
+                }}
+                onPointerDown={(e) => {
+                  const startY = e.clientY;
+                  const startH = consoleHeight;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  const move = (m: PointerEvent) => resizeConsole(startH + startY - m.clientY);
+                  const up = () => {
+                    window.removeEventListener("pointermove", move);
+                    window.removeEventListener("pointerup", up);
+                  };
+                  window.addEventListener("pointermove", move);
+                  window.addEventListener("pointerup", up);
+                }}
+              />
+              <RunConsole
                 runs={runs}
                 run={run}
                 steps={steps}
+                liveSteps={liveSteps}
                 nodes={graph.nodes}
-                selectedStep={selected}
+                selectedId={selectedId}
+                scrub={scrub}
+                onScrub={setScrub}
                 onSelectRun={(id) => void openRun(id)}
                 onSelectStep={(id) => setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id })))}
+                onLocate={locate}
                 onFork={(id) => void fork(id)}
                 onCancel={() => run && void api.cancelRun(run.id).catch((e: Error) => notify(e.message))}
-                onDecide={(id, d) => void decide(id, d)}
+                onDecide={(id, d, c) => void decide(id, d, c)}
+                onClose={() => {
+                  setConsoleOpen(false);
+                  runsButton.current?.focus();
+                }}
               />
-            )}
-          </aside>
+            </div>
+          )}
           <nav className="sheet-bar" aria-label="Panels">
-            <button className="btn" onClick={() => { setTab("step"); setSheetOpen(true); }}>
+            <button className="btn" onClick={() => setSheetOpen(true)}>
               Step
             </button>
-            <button className="btn" onClick={() => { setTab("runs"); setSheetOpen(true); }}>
+            <button className="btn" onClick={() => setConsoleOpen(true)}>
               Runs
             </button>
           </nav>
@@ -715,7 +879,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                 className={`issue issue-${i.level} issue-btn`}
                 onClick={() => {
                   if (i.nodeId) setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === i.nodeId })));
-                  setTab("step");
+                  setSheetOpen(true);
                   setIssuesOpen(false);
                 }}
               >

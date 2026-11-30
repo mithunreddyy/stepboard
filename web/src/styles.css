@@ -26,6 +26,7 @@
   --mini-mask: rgb(245 243 238 / 0.72);
   --backdrop: rgb(26 25 23 / 0.32);
   --shadow-float: 0 1px 2px rgb(26 25 23 / 0.06), 0 8px 28px rgb(26 25 23 / 0.1);
+  --shadow-island: 0 1px 2px rgb(26 25 23 / 0.05), 0 3px 10px rgb(26 25 23 / 0.06);
   --font: "Instrument Sans", system-ui, sans-serif;
   --serif: "Instrument Serif", Georgia, serif;
   --mono: "IBM Plex Mono", ui-monospace, monospace;
@@ -61,6 +62,7 @@
     --mini-mask: rgb(18 18 17 / 0.72);
     --backdrop: rgb(0 0 0 / 0.5);
     --shadow-float: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 32px rgb(0 0 0 / 0.45);
+    --shadow-island: 0 1px 2px rgb(0 0 0 / 0.35), 0 4px 14px rgb(0 0 0 / 0.3);
     color-scheme: dark;
   }
 }
@@ -355,6 +357,9 @@ a {
   .app.is-collapsed .topbar {
     padding-left: 60px;
   }
+  .app.is-collapsed .board-top {
+    left: 60px;
+  }
 }
 .sidebar-toggle-slot {
   position: fixed;
@@ -463,6 +468,37 @@ a.btn-primary {
 .icon-btn:hover {
   background: var(--surface-2);
   color: var(--ink);
+}
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+  background: transparent;
+}
+.icon-btn:has(svg) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.icon-btn.is-on {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.icon-danger:hover {
+  background: var(--fail-soft);
+  color: var(--fail);
+}
+.btn-cancel {
+  background: var(--fail-soft);
+  color: var(--fail);
+  border-color: transparent;
+}
+.btn-cancel:hover {
+  border-color: var(--fail);
+}
+.btn:has(svg) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .input {
   width: 100%;
@@ -645,6 +681,14 @@ textarea.input {
 .workspace-main {
   position: relative;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+/* The board and the inspector share this area; the console docks under it. */
+.board-area {
+  position: relative;
+  flex: 1;
   display: grid;
   grid-template-columns: 1fr;
   grid-template-rows: minmax(0, 1fr);
@@ -656,11 +700,123 @@ textarea.input {
   min-height: 0;
   background: var(--board);
 }
-.board-tools {
+
+/*
+ * Floating islands: the board's controls sit on it in small white islands instead of a toolbar
+ * strip, so the board runs edge to edge. The rows ignore the pointer; only the islands take it.
+ */
+.board-top,
+.board-bottom {
   position: absolute;
-  top: 12px;
   left: 12px;
+  right: 12px;
   z-index: 5;
+  pointer-events: none;
+}
+.board-top {
+  top: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.board-bottom {
+  bottom: 12px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: end;
+}
+.island {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-island);
+  min-width: 0;
+}
+.island .icon-btn {
+  width: 32px;
+  height: 32px;
+}
+.island .btn {
+  min-height: 32px;
+  padding: 4px 10px;
+}
+.island-title {
+  gap: 4px;
+  padding-right: 12px;
+}
+.island-title .title-input {
+  font-size: 21px;
+  flex: 0 1 auto;
+  field-sizing: content;
+  min-width: 80px;
+  max-width: 360px;
+}
+.island-title .save-state {
+  white-space: nowrap;
+}
+.island-zoom {
+  justify-self: start;
+}
+.zoom-level {
+  min-width: 48px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: none;
+  font: 12px var(--mono);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.zoom-level:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.island-command {
+  grid-column: 2;
+  gap: 4px;
+}
+.island-command .btn-primary {
+  padding: 4px 16px 4px 12px;
+}
+.island-rule {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--hairline);
+}
+.run-chip {
+  border: 0;
+  background: none;
+  padding: 0 6px;
+  cursor: pointer;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+}
+.run-chip:hover .pill {
+  box-shadow: 0 0 0 1px currentColor;
+}
+
+/* Toolbar over the selected card: re-run, duplicate, delete. */
+.card-toolbar {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  box-shadow: var(--shadow-island);
+}
+.card-toolbar .icon-btn {
+  width: 30px;
+  height: 30px;
 }
 
 /* React Flow theming */
@@ -982,34 +1138,6 @@ textarea.input {
   background: var(--ink);
 }
 
-/* Run bar: floats over the board while a run is shown. */
-.run-bar {
-  position: absolute;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
-  z-index: 6;
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-card);
-  box-shadow: var(--shadow-float);
-  padding: 6px 6px 6px 14px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: min(560px, calc(100% - 32px));
-  animation: rise 0.15s ease-out;
-}
-.run-bar label {
-  font-weight: 600;
-  font-size: 13px;
-  white-space: nowrap;
-}
-.run-bar input[type="range"] {
-  flex: 1;
-  accent-color: var(--ink);
-  min-width: 60px;
-}
 .scrub-pos {
   font: 12px var(--mono);
   color: var(--ink-2);
@@ -1055,35 +1183,28 @@ textarea.input {
   align-items: center;
   justify-content: center;
 }
-/* An open inspector covers the right side: the minimap steps aside and the run bar recenters. */
-.workspace-main:has(.inspector.is-open) .minimap {
+/* An open inspector covers the right side: the minimap steps aside and the islands make room. */
+.board-area:has(.inspector.is-open) .minimap,
+.workspace-main:has(.console-dock) .minimap {
   display: none;
 }
 @media (min-width: 1100px) {
-  .workspace-main:has(.inspector.is-open) .run-bar {
-    left: calc((100% - 384px) / 2);
-    width: min(520px, calc(100% - 416px));
+  .board-area:has(.inspector.is-open) .board-top,
+  .board-area:has(.inspector.is-open) .board-bottom {
+    right: 396px;
   }
 }
-.tabs {
+.inspector-head {
   display: flex;
-  border-bottom: 1px solid var(--hairline);
-  padding: 0 6px 0 8px;
   align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 6px 8px 6px 16px;
+  border-bottom: 1px solid var(--hairline);
 }
-.tab {
-  border: 0;
-  background: none;
-  padding: 12px 10px 10px;
-  cursor: pointer;
+.inspector-head h2 {
+  font-size: 14px;
   font-weight: 600;
-  color: var(--ink-2);
-  border-bottom: 2px solid transparent;
-  min-height: 44px;
-}
-.tab.is-active {
-  color: var(--ink);
-  border-bottom-color: var(--ink);
 }
 .inspector-body {
   flex: 1 1 auto;
@@ -1640,16 +1761,6 @@ textarea.input {
     transform: translateY(8px);
   }
 }
-/* The run bar is centered with a transform, so it rises without overriding it. */
-.run-bar {
-  animation-name: rise-centered;
-}
-@keyframes rise-centered {
-  from {
-    opacity: 0;
-    transform: translate(-50%, 8px);
-  }
-}
 
 /* Tablet: the workflow list becomes a drawer and the inspector docks to the right. */
 @media (max-width: 1099px) {
@@ -1682,7 +1793,7 @@ textarea.input {
     align-items: center;
     justify-content: center;
   }
-  .workspace-main {
+  .board-area {
     grid-template-columns: 1fr 320px;
   }
   .inspector {
@@ -1697,12 +1808,17 @@ textarea.input {
     transform: none;
     transition: none;
   }
-  .inspector .sheet-close,
-  .runs-btn {
+  .inspector .sheet-close {
     display: none;
   }
-  .workspace-main:has(.inspector.is-open) .minimap {
-    display: block;
+  /* The board column is narrow here; the minimap would sit under the command island. */
+  .minimap {
+    display: none;
+  }
+  .board-bottom {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
   }
 }
 
@@ -1740,9 +1856,21 @@ textarea.input {
   .side-search {
     min-height: 44px;
   }
-  .workspace-main {
+  .board-area {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .island-zoom {
+    display: none;
+  }
+  .board-top .island-title {
+    flex: 1 1 100%;
+  }
+  .island-title .title-input {
+    flex: 1 1 0;
+    max-width: none;
+  }
+  .board-top .island-actions {
+    margin-left: auto;
   }
   .inspector {
     position: fixed;
@@ -1777,16 +1905,13 @@ textarea.input {
   .sheet-bar .btn {
     flex: 1;
   }
-  .minimap,
-  .workspace-main:has(.inspector.is-open) .minimap {
-    display: none;
+  .island .icon-btn,
+  .card-toolbar .icon-btn {
+    width: 44px;
+    height: 44px;
   }
-  .run-bar {
-    bottom: 10px;
-    flex-wrap: wrap;
-  }
-  .run-bar label {
-    display: none;
+  .island .btn {
+    min-height: 44px;
   }
   .approvals-body {
     padding: 12px;
@@ -1975,4 +2100,354 @@ textarea.input {
 label.btn:focus-within {
   outline: 2px solid var(--signal);
   outline-offset: 2px;
+}
+
+/*
+ * Run console: docked under the board. Watching a run happens here, editing in the inspector, so
+ * the two never compete for the same panel.
+ */
+.console-dock {
+  position: relative;
+  flex: none;
+  height: var(--console-h);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+  border-top: 1px solid var(--hairline);
+  animation: rise 0.15s ease-out;
+}
+.console-resize {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  right: 0;
+  height: 10px;
+  z-index: 3;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.console-resize::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  width: 36px;
+  height: 3px;
+  margin-left: -18px;
+  border-radius: 2px;
+  background: var(--hairline-strong);
+}
+.console-resize:hover::after,
+.console-resize:focus-visible::after {
+  background: var(--edge);
+}
+.console {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.console-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 10px 10px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.console-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.console-title .muted {
+  font-weight: 400;
+}
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  background: var(--surface-2);
+  border-radius: var(--r-ctl);
+}
+.seg-btn {
+  border: 0;
+  background: none;
+  padding: 4px 12px;
+  min-height: 30px;
+  border-radius: 4px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.seg-btn:hover {
+  color: var(--ink);
+}
+.seg-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+}
+.console-run {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.console-origin {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.console-scrub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 160px;
+  max-width: 340px;
+}
+.console-scrub label {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.console-scrub input[type="range"] {
+  flex: 1;
+  min-width: 60px;
+  accent-color: var(--ink);
+}
+.console-scrub .scrub-pos {
+  min-width: 64px;
+}
+.console-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.console-actions .btn {
+  min-height: 32px;
+  padding: 4px 12px;
+}
+.console-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 16px;
+}
+.console-empty {
+  padding: 4px 0;
+}
+.run-row.is-current {
+  border-color: var(--ink);
+}
+
+/* Approval cards pinned above the timeline: the one thing in the console that needs a person. */
+.approval-card {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-card);
+  box-shadow: inset 3px 0 0 var(--wait);
+  background: var(--surface);
+}
+.approval-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.approval-glyph {
+  display: inline-flex;
+  padding-top: 5px;
+}
+.approval-message {
+  margin: 0;
+  font-weight: 600;
+}
+.approval-since {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+}
+.approval-card .field-label {
+  margin-top: 4px;
+}
+.approval-card textarea {
+  resize: vertical;
+}
+.approval-card .row {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Timeline: the journal, one row per event; any row moves the replay scrubber there. */
+.journal {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.journal-row {
+  border-bottom: 1px solid var(--hairline);
+}
+.journal-line {
+  display: grid;
+  grid-template-columns: 72px 14px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 2px 4px 2px 6px;
+}
+.journal-time,
+.journal-meta {
+  font: 12px var(--mono);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.journal-glyph {
+  display: inline-flex;
+  justify-content: center;
+}
+.journal-glyph.status-done.is-replayed,
+.timeline-row.status-done.is-replayed {
+  color: var(--replay);
+}
+.journal-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ink);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.journal-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+button.journal-text {
+  cursor: pointer;
+}
+button.journal-text svg {
+  flex: none;
+  color: var(--ink-2);
+  transition: transform 0.12s ease;
+}
+button.journal-text[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.journal-text.is-log .mono {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.journal-tools {
+  display: flex;
+  opacity: 0;
+}
+.journal-tools .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+.journal-row:hover .journal-tools,
+.journal-tools:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .journal-tools {
+    opacity: 1;
+  }
+}
+/* Events after the replay position haven't happened yet on the board. */
+.journal-row.is-future .journal-time,
+.journal-row.is-future .journal-text,
+.journal-row.is-future .journal-text .muted {
+  color: var(--ink-2);
+}
+.journal-row.is-future .journal-text strong {
+  font-weight: 500;
+}
+.journal-row.is-future .journal-glyph {
+  opacity: 0.45;
+}
+.journal-row.is-here {
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 0 var(--ink);
+}
+.journal-body {
+  margin: 0 0 12px 102px;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline-strong);
+}
+.journal-label {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+/* Overview: steps on the left, the selected step (or the run's result) on the right. */
+.overview {
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.overview-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+}
+.overview-detail {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.overview-detail h4 {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  margin-top: 4px;
+}
+.overview-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.overview-detail .run-model {
+  margin: 0;
+}
+
+/* Phone overrides for the console; after its base rules so they win. */
+@media (max-width: 767px) {
+  .console-dock {
+    height: min(var(--console-h), 55dvh);
+  }
+  .console-scrub {
+    order: 5;
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .journal-line {
+    grid-template-columns: 58px 14px minmax(0, 1fr) auto;
+  }
+  .journal-meta {
+    display: none;
+  }
+  .journal-body {
+    margin-left: 0;
+  }
+  .overview {
+    grid-template-columns: 1fr;
+  }
+  .console-actions .btn,
+  .seg-btn {
+    min-height: 44px;
+  }
 }

@@ -63,3 +63,97 @@ export const SidebarIcon = (p: IconProps) => (
     <path d="M6.25 3v10" />
   </Svg>
 );
+
+/** A hooked arrow turning back: undo. */
+export const UndoIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5.5 3.75L2.75 6.5 5.5 9.25" />
+    <path d="M2.75 6.5h6.5a3.75 3.75 0 010 7.5H7" />
+  </Svg>
+);
+
+/** The mirror of undo. */
+export const RedoIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M10.5 3.75l2.75 2.75-2.75 2.75" />
+    <path d="M13.25 6.5h-6.5a3.75 3.75 0 000 7.5H9" />
+  </Svg>
+);
+
+export const MinusIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3.25 8h9.5" />
+  </Svg>
+);
+
+/** Four corners: fit the whole board in view. */
+export const FitIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M2.75 5.5V2.75H5.5M10.5 2.75h2.75V5.5M13.25 10.5v2.75H10.5M5.5 13.25H2.75V10.5" />
+  </Svg>
+);
+
+/** A right-pointing triangle: start a run. */
+export const PlayIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.75 2.9v10.2L12.9 8z" />
+  </Svg>
+);
+
+/** A clock: past runs. */
+export const HistoryIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="8" cy="8" r="5.75" />
+    <path d="M8 4.75V8l2.25 1.5" />
+  </Svg>
+);
+
+/** Cross-hairs: show this step on the board. */
+export const LocateIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="8" cy="8" r="4" />
+    <path d="M8 1.75v2.5M8 11.75v2.5M1.75 8h2.5M11.75 8h2.5" />
+  </Svg>
+);
+
+/** A bar with a back-pointing triangle: put the replay scrubber here. */
+export const RewindIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3.25 3.25v9.5" />
+    <path d="M12.75 3.5v9L6 8z" />
+  </Svg>
+);
+
+/** Two overlapping sheets: duplicate. */
+export const CopyIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="5.25" y="5.25" width="8" height="8" rx="1.5" />
+    <path d="M10.75 5.25V3.5a.75.75 0 00-.75-.75H3.5a.75.75 0 00-.75.75V10c0 .41.34.75.75.75h1.75" />
+  </Svg>
+);
+
+export const TrashIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 9h6.3l.6-9" />
+  </Svg>
+);
+
+/** A curved arrow back to the start: run again from this step. */
+export const RerunIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13 8a5 5 0 11-1.6-3.66" />
+    <path d="M11.75 1.75v3h-3" />
+  </Svg>
+);
+
+export const ChevronDownIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.25 6.25L8 10l3.75-3.75" />
+  </Svg>
+);
+
+export const CloseIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 4l8 8M12 4l-8 8" />
+  </Svg>
+);

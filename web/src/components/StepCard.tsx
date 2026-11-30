@@ -2,11 +2,12 @@
  * The custom React Flow node: one card per step. Run state, validation issues and the
  * critical-path flag come from BoardContext so overlays never mutate React Flow's node objects.
  */
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Handle, NodeToolbar, Position, type NodeProps } from "@xyflow/react";
 import { createContext, memo, useContext } from "react";
 import { handlesFor, type StepFlowNode } from "../lib/graph.ts";
 import { formatMs, type StepView } from "../lib/run-state.ts";
 import type { CatalogStep, Issue, TriggerStatus } from "../types.ts";
+import { CopyIcon, RerunIcon, TrashIcon } from "./Icons.tsx";
 import { triggerSentence } from "./TriggerStatus.tsx";
 
 /** Everything the cards need besides their own step data. */
@@ -19,10 +20,21 @@ export interface BoardOverlay {
   weights: Map<string, number>;
   trigger: TriggerStatus | null;
   workflowId: string;
+  /** Card toolbar actions. `fork` is null unless a finished run is open. */
+  actions: CardActions;
 }
 
+/** What the toolbar over a selected card can do. */
+export interface CardActions {
+  duplicate: (id: string) => void;
+  remove: (id: string) => void;
+  fork: ((id: string) => void) | null;
+}
+
+const NO_ACTIONS: CardActions = { duplicate: () => undefined, remove: () => undefined, fork: null };
+
 /** Context carrying the overlay to every card. */
-export const BoardContext = createContext<BoardOverlay>({ catalog: new Map(), steps: null, issues: [], critical: new Set(), showCritical: false, weights: new Map(), trigger: null, workflowId: "" });
+export const BoardContext = createContext<BoardOverlay>({ catalog: new Map(), steps: null, issues: [], critical: new Set(), showCritical: false, weights: new Map(), trigger: null, workflowId: "", actions: NO_ACTIONS });
 
 /** Short status text shown in the card footer during or after a run. */
 function statusLabel(v: StepView): string {
@@ -60,6 +72,23 @@ function StepCardInner({ data, selected }: NodeProps<StepFlowNode>) {
 
   return (
     <div className={classes}>
+      <NodeToolbar isVisible={selected && step.type !== "trigger"} position={Position.Top} offset={10} className="card-toolbar" aria-label={`${step.name} actions`}>
+        {overlay.actions.fork && step.type !== "trigger" && (
+          <button className="icon-btn" aria-label="Re-run from this step" title="Re-run from this step, reusing everything before it" onClick={() => overlay.actions.fork?.(step.id)}>
+            <RerunIcon />
+          </button>
+        )}
+        {step.type !== "trigger" && (
+          <>
+            <button className="icon-btn" aria-label="Duplicate step" title="Duplicate" onClick={() => overlay.actions.duplicate(step.id)}>
+              <CopyIcon />
+            </button>
+            <button className="icon-btn icon-danger" aria-label="Delete step" title="Delete" onClick={() => overlay.actions.remove(step.id)}>
+              <TrashIcon />
+            </button>
+          </>
+        )}
+      </NodeToolbar>
       {step.type !== "trigger" && <Handle type="target" position={Position.Left} className="port port-in" />}
       <div className="step-card-head">
         <span className="step-type">{def?.label ?? step.type}</span>
