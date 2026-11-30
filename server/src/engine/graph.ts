@@ -5,6 +5,7 @@
 import type { StepRegistry } from "./step-definition.ts";
 import { INTERVAL_UNITS, isTimeZone, parseCron } from "../triggers/cron.ts";
 import { toText } from "./expression.ts";
+import { collectStepFields } from "./expression.ts";
 import { analyseTemplates, templateExpressions } from "./template.ts";
 import type { Edge, Issue, Json, StepNode, WorkflowGraph } from "./types.ts";
 
@@ -99,6 +100,18 @@ export function upwardRanks(index: GraphIndex, weightOf: (node: StepNode) => num
   return rank;
 }
 
+/**
+ * A step's remaining work while a run goes: finished (or skipped, failed, cancelled) steps cost
+ * nothing, a ready step whose result is already cached costs 1 ms, a running step costs what is
+ * left of its estimate (at least a tenth of it, since estimates run short), the rest their estimate.
+ */
+export function liveWeight(estimate: number, state: "pending" | "ready" | "running" | "done", elapsedMs: number, cached: boolean): number {
+  if (state === "done") return 0;
+  if (state === "ready" && cached) return 1;
+  if (state === "running") return Math.max(estimate - elapsedMs, estimate * 0.1);
+  return estimate;
+}
+
 /** The critical path: start at the highest-ranked root and keep following the highest-ranked child. */
 export function criticalPath(index: GraphIndex, ranks: Map<string, number>): string[] {
   const roots = [...index.nodes.keys()].filter((id) => (index.incoming.get(id) ?? []).length === 0);
@@ -164,6 +177,30 @@ function fileRefs(config: Json, rawKeys: readonly string[]): Set<string> {
   return out;
 }
 
+/** Reads of `steps.<id>.<field>` where that step's output never has the field. */
+function fieldIssues(n: StepNode, rawKeys: readonly string[], graph: WorkflowGraph, registry: StepRegistry): Issue[] {
+  const issues: Issue[] = [];
+  const seen = new Set<string>();
+  for (const expr of templateExpressions(n.config, rawKeys)) {
+    let reads: { step: string; field: string }[];
+    try {
+      reads = collectStepFields(expr);
+    } catch {
+      continue; // syntax errors are reported by analyseTemplates
+    }
+    for (const { step, field } of reads) {
+      const target = graph.nodes.find((x) => x.id === step);
+      const def = target && registry.get(target.type);
+      const fields = target && def?.outputFields?.(target);
+      // `error` is what any step outputs when it fails with "Keep going on failure".
+      if (!fields || fields.includes(field) || field === "error" || seen.has(`${step}.${field}`)) continue;
+      seen.add(`${step}.${field}`);
+      issues.push({ level: "error", nodeId: n.id, message: `Reads steps.${step}.${field}, but '${target.name}' (${def!.label}) outputs ${fields.join(", ")}` });
+    }
+  }
+  return issues;
+}
+
 /**
  * Full static validation. Errors block a run; warnings are shown on the board.
  * Checks: ids, unknown types, single trigger, dangling edges, branch handles, cycles,
@@ -219,6 +256,7 @@ export function validateGraph(graph: WorkflowGraph, registry: StepRegistry, secr
     for (const err of errors) issues.push({ level: "error", nodeId: n.id, message: err });
     if (secretNames) for (const name of secretRefs(n.config)) if (!secretNames.has(name)) issues.push({ level: "error", nodeId: n.id, message: `Unknown secret '${name}'` });
     if (n.type === "read_file" && !linked.has(toText(n.config.file))) issues.push({ level: "error", nodeId: n.id, message: n.config.file ? `Read file: '${toText(n.config.file)}' is not one of this workflow's files` : "Read file: choose one of this workflow's files" });
+    issues.push(...fieldIssues(n, def.rawKeys ?? [], graph, registry));
     for (const name of fileRefs(n.config, def.rawKeys ?? [])) if (!linked.has(name)) issues.push({ level: "error", nodeId: n.id, message: `Step reads files.${name}, but this workflow does not use that file` });
     if (!cyclic.length) {
       const up = ancestors(index, n.id);

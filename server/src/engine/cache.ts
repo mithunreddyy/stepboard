@@ -23,6 +23,8 @@ export interface CachedResult {
 export interface StepCache {
   get(key: string): CachedResult | undefined;
   set(key: string, value: CachedResult): void;
+  /** Whether a result is stored, without counting a hit (used to rank ready steps). */
+  has?(key: string): boolean;
 }
 
 /** JSON.stringify with sorted object keys, so logically equal configs hash identically. */
@@ -41,6 +43,10 @@ export function cacheKey(type: string, resolvedConfig: JsonObject): string {
 /** In-memory cache, used by tests and as a fallback. */
 export class MemoryCache implements StepCache {
   private map = new Map<string, CachedResult>();
+
+  has(key: string): boolean {
+    return this.map.has(key);
+  }
 
   /** Returns a copy-safe cached result if present. */
   get(key: string): CachedResult | undefined {

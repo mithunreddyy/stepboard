@@ -26,6 +26,7 @@ export const readFileStep: StepDefinition = {
     { key: "model", label: "Model (blank = the run's model)", kind: "text" },
   ],
   defaults: () => ({ file: "", describe: "", schema: null, model: "" }),
+  outputFields: () => ["text", "data", "file"],
   handles: () => null,
   cacheable: () => true,
   usesModel: true,

@@ -10,6 +10,7 @@
  *   OLLAMA_URL           default http://127.0.0.1:11434
  *   STEPBOARD_AI_URL     OpenAI-compatible base URL (for STEPBOARD_AI=openai), e.g. http://127.0.0.1:8080/v1
  *   STEPBOARD_CONCURRENCY  max concurrent steps per run, default 4
+ *   STEPBOARD_MODEL_SLOTS  model requests at once across all runs, default 1
  */
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -40,6 +41,7 @@ const app = createApp({
   examplesDir: join(root, "examples"),
   staticDir: join(root, "web", "dist"),
   concurrency: Number(process.env.STEPBOARD_CONCURRENCY ?? 4),
+  modelSlots: Number(process.env.STEPBOARD_MODEL_SLOTS ?? 1),
   composerModel: process.env.STEPBOARD_COMPOSER_MODEL ?? "qwen3.5:9b",
 });
 

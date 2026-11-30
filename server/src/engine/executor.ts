@@ -16,9 +16,11 @@
  *  - Retries with exponential backoff + jitter, per-step timeouts, and `onError: continue`.
  *  - Human waits release their concurrency slot, so a pending approval never blocks other branches.
  */
+import { lanedProvider } from "../ai/laned.ts";
 import type { AiProvider } from "../ai/provider.ts";
+import type { ModelLane } from "./lane.ts";
 import { cacheKey, type CachedResult, type StepCache } from "./cache.ts";
-import { indexGraph, upwardRanks, validateGraph, type GraphIndex } from "./graph.ts";
+import { indexGraph, liveWeight, upwardRanks, validateGraph, type GraphIndex } from "./graph.ts";
 import { MaxHeap } from "./heap.ts";
 import { containsSecret } from "./redact.ts";
 import type { ApprovalDecision, StepContext, StepDefinition, StepMemory, StepRegistry } from "./step-definition.ts";
@@ -53,8 +55,14 @@ export interface ExecutorOptions {
   stepTimeoutMs?: number;
   /** Pre-known results (fork / recovery). */
   seed?: ReadonlyMap<string, CachedResult>;
-  runChild?(workflowId: string, input: Json, signal: AbortSignal): Promise<Json>;
-  startChild?(workflowId: string, input: Json): string;
+  runChild?(workflowId: string, input: Json, signal: AbortSignal, priorityBase: number): Promise<Json>;
+  startChild?(workflowId: string, input: Json, priorityBase: number): string;
+  /** Shared queue for model calls; without it AI steps call the model directly, holding a slot. */
+  lane?: ModelLane;
+  /** Whether a person is waiting for this run (served first in the lane). Default true. */
+  interactive?: boolean;
+  /** Added to this run's ranks for lane priority (a Map child gets its parent's urgency). */
+  priorityBase?: number;
   waitForApproval?(nodeId: string, message: string, details: Json, signal: AbortSignal): Promise<ApprovalDecision>;
 }
 
@@ -127,7 +135,13 @@ export class RunExecutor {
   private status = new Map<string, StepStatus>();
   private outputs: Record<string, Json> = {};
   private tokens = new Map<string, Token>();
-  private heap: MaxHeap<{ id: string; rank: number; seq: number }>;
+  private heap: MaxHeap<{ id: string; rank: number; seq: number; instant: boolean }>;
+  /** Ready steps whose result is already in the cache. */
+  private cachedReady = new Set<string>();
+  private launchedAt = new Map<string, number>();
+  /** Total time each step has waited for the model lane, and when its current wait began. */
+  private laneWait = new Map<string, number>();
+  private laneWaitingSince = new Map<string, number>();
   private seq = 0;
   private slotHolders = new Set<string>();
   private active = 0;
@@ -141,8 +155,8 @@ export class RunExecutor {
   constructor(opts: ExecutorOptions) {
     this.opts = opts;
     this.memory = opts.memory ?? scratchMemory();
-    // Higher rank first; ties broken by arrival order so runs are deterministic.
-    this.heap = new MaxHeap((a, b) => a.rank > b.rank || (a.rank === b.rank && a.seq < b.seq));
+    // Cached steps first (instant, they unblock others), then higher rank, then arrival order.
+    this.heap = new MaxHeap((a, b) => (a.instant !== b.instant ? a.instant : a.rank > b.rank || (a.rank === b.rank && a.seq < b.seq)));
   }
 
   /** Read-only view of step statuses (used by tests and the run manager). */
@@ -167,7 +181,7 @@ export class RunExecutor {
     if (errors.length) return this.end({ status: "failed", output: null, error: errors.map((e) => e.message).join("; ") });
 
     this.index = indexGraph(graph);
-    this.ranks = upwardRanks(this.index, (n) => this.opts.weightOf?.(n) ?? registry.get(n.type)!.baseWeightMs);
+    this.ranks = upwardRanks(this.index, (n) => this.estimate(n));
     for (const n of graph.nodes) this.status.set(n.id, "pending");
 
     const done = new Promise<void>((r) => (this.finish = r));
@@ -209,8 +223,10 @@ export class RunExecutor {
     this.slotHolders.add(id);
     this.active++;
     const started = Date.now();
+    this.launchedAt.set(id, started);
+    this.cachedReady.delete(id);
     this.runStep(node)
-      .then(({ result, meta }) => this.complete(node, result, { ...meta, durationMs: Date.now() - started }))
+      .then(({ result, meta }) => this.complete(node, result, { ...meta, durationMs: Date.now() - started, ...this.laneMeta(id) }))
       .catch((err: unknown) => this.handleFailure(node, err, started))
       .finally(() => {
         this.slotHolders.delete(id);
@@ -231,7 +247,7 @@ export class RunExecutor {
     const message = err instanceof Error ? err.message : String(err);
     if (def.retryable && node.onError === "continue") {
       this.opts.emit({ type: "step.log", nodeId: node.id, data: { message: `Failed but continuing: ${message}` } });
-      this.complete(node, { output: { error: { message } } }, { durationMs: Date.now() - started, handledError: true });
+      this.complete(node, { output: { error: { message } } }, { durationMs: Date.now() - started, handledError: true, ...this.laneMeta(node.id) });
       return;
     }
     this.status.set(node.id, "failed");
@@ -252,15 +268,7 @@ export class RunExecutor {
     if (seeded) return { result: seeded, meta: { seeded: true } };
 
     const secrets = this.opts.secrets ?? {};
-    const files = this.opts.files ?? {};
-    const fileScope = Object.fromEntries(Object.values(files).map((f) => [f.name, { text: f.text, data: f.data, name: f.name, type: f.type, hash: f.version }]));
-    const scope = { input: this.opts.input, steps: this.outputs, secrets, memory: this.opts.memorySnapshot ?? {}, files: fileScope };
-    const config = resolveDeep(node.config, scope, def.rawKeys) as JsonObject;
-    // Filled before hashing, so cached AI answers are never shared across models.
-    if (def.usesModel && !config.model && this.opts.model) config.model = this.opts.model;
-
-    const cacheable = !!this.opts.cache && def.cacheable(node) && node.cache !== false && !readsMemory(node.config, def.rawKeys);
-    const key = cacheable ? cacheKey(node.type, def.cacheExtra ? { ...config, $extra: def.cacheExtra(config, files) } : config) : "";
+    const { config, cacheable, key } = this.resolve(node, def);
     if (cacheable && this.opts.useCache !== false) {
       const hit = this.opts.cache!.get(key);
       if (hit) return { result: hit, meta: { cached: true, cacheKey: key.slice(0, 12) } };
@@ -284,6 +292,60 @@ export class RunExecutor {
     }
   }
 
+  /** A step's resolved config and, when it may be cached, its cache key. */
+  private resolve(node: StepNode, def: StepDefinition): { config: JsonObject; cacheable: boolean; key: string } {
+    const files = this.opts.files ?? {};
+    const fileScope = Object.fromEntries(Object.values(files).map((f) => [f.name, { text: f.text, data: f.data, name: f.name, type: f.type, hash: f.version }]));
+    const scope = { input: this.opts.input, steps: this.outputs, secrets: this.opts.secrets ?? {}, memory: this.opts.memorySnapshot ?? {}, files: fileScope };
+    const config = resolveDeep(node.config, scope, def.rawKeys) as JsonObject;
+    // Filled before hashing, so cached AI answers are never shared across models.
+    if (def.usesModel && !config.model && this.opts.model) config.model = this.opts.model;
+    const cacheable = !!this.opts.cache && def.cacheable(node) && node.cache !== false && !readsMemory(node.config, def.rawKeys);
+    const key = cacheable ? cacheKey(node.type, def.cacheExtra ? { ...config, $extra: def.cacheExtra(config, files) } : config) : "";
+    return { config, cacheable, key };
+  }
+
+  /** A step's learned duration, or its type's base weight before any runs. */
+  private estimate(n: StepNode): number {
+    return this.opts.weightOf?.(n) ?? this.opts.registry.get(n.type)!.baseWeightMs;
+  }
+
+  /** Time a running step has spent working, not counting waits for the model lane. */
+  private workedMs(id: string, now: number): number {
+    const since = this.laneWaitingSince.get(id);
+    return now - (this.launchedAt.get(id) ?? now) - (this.laneWait.get(id) ?? 0) - (since === undefined ? 0 : now - since);
+  }
+
+  /**
+   * Recomputes ranks from what has happened so far; they set the priority of model-lane requests
+   * and of Map children. The ready queue needs no re-ordering: a ready step's descendants are all
+   * still pending, so live changes elsewhere never change its rank (least slack equals highest rank).
+   */
+  private rerank(): void {
+    const now = Date.now();
+    this.ranks = upwardRanks(this.index, (n) => {
+      const s = this.status.get(n.id);
+      const state = s === "ready" ? "ready" : s === "running" || s === "waiting" ? "running" : s === "pending" ? "pending" : "done";
+      return liveWeight(this.estimate(n), state, state === "running" ? this.workedMs(n.id, now) : 0, this.cachedReady.has(n.id));
+    });
+  }
+
+  /** `laneWaitMs` for steps that used the model lane. */
+  private laneMeta(id: string): JsonObject {
+    return this.laneWait.has(id) ? { laneWaitMs: this.laneWait.get(id)! } : {};
+  }
+
+  /** Whether a ready step's result is already cached (it will finish at once). */
+  private predictCached(node: StepNode): boolean {
+    if (!this.opts.cache?.has || this.opts.useCache === false) return false;
+    try {
+      const { cacheable, key } = this.resolve(node, this.opts.registry.get(node.type)!);
+      return cacheable && this.opts.cache.has(key);
+    } catch {
+      return false; // the real error shows when the step runs
+    }
+  }
+
   /** One attempt of a step, bounded by the run's abort signal and (unless waiting) a timeout. */
   private async attempt(def: StepDefinition, node: StepNode, config: JsonObject, attempt: number): Promise<CachedResult> {
     const timeoutMs = this.opts.stepTimeoutMs ?? 120_000;
@@ -303,18 +365,36 @@ export class RunExecutor {
       node,
       attempt,
       signal: local.signal,
-      ai: this.opts.ai,
+      ai: this.opts.lane
+        ? lanedProvider(
+            this.opts.ai,
+            this.opts.lane,
+            () => ({ priority: (this.opts.priorityBase ?? 0) + (this.ranks.get(node.id) ?? 0), interactive: this.opts.interactive ?? true, signal: local.signal }),
+            (grant) => {
+              this.laneWaitingSince.delete(node.id);
+              this.laneWait.set(node.id, (this.laneWait.get(node.id) ?? 0) + grant.waitedMs);
+              arm(); // the step's own timeout covers the model call, not the wait
+              if (grant.waitedMs >= 1000) this.opts.emit({ type: "step.log", nodeId: node.id, data: { message: `Waited ${Math.round(grant.waitedMs / 1000)} s for the model (${grant.ahead} ahead)` } });
+            },
+            () => {
+              clearTimeout(timer);
+              this.releaseSlot(node.id);
+              this.laneWaitingSince.set(node.id, Date.now());
+              if (!this.laneWait.has(node.id)) this.laneWait.set(node.id, 0);
+            },
+          )
+        : this.opts.ai,
       memory: this.memory,
       files: this.opts.files ?? {},
       log: (message) => this.opts.emit({ type: "step.log", nodeId: node.id, data: { message } }),
       startChild: (workflowId, input) => {
         if (!this.opts.startChild) throw new Error("Child runs are not available here");
-        return this.opts.startChild(workflowId, input);
+        return this.opts.startChild(workflowId, input, (this.opts.priorityBase ?? 0) + (this.ranks.get(node.id) ?? 0));
       },
       runChild: (workflowId, input) => {
         if (!this.opts.runChild) throw new Error("Child runs are not available here");
         clearTimeout(timer); // child runs manage their own step timeouts
-        return this.opts.runChild(workflowId, input, local.signal);
+        return this.opts.runChild(workflowId, input, local.signal, (this.opts.priorityBase ?? 0) + (this.ranks.get(node.id) ?? 0));
       },
       waitForApproval: async (message, details) => {
         if (!this.opts.waitForApproval) throw new Error("Approvals are not available here");
@@ -356,7 +436,8 @@ export class RunExecutor {
       data: { output: result.output, handles: result.handles ?? null, ...meta },
     });
     this.propagate(node.id, result.handles);
-    // Pump only after *all* successors are queued, so the heap can order them by rank.
+    // Re-rank and pump only after *all* successors are queued, so the heap can order them.
+    this.rerank();
     this.pump();
   }
 
@@ -376,7 +457,10 @@ export class RunExecutor {
     if (!incoming.every((e) => this.tokens.has(e.id))) return;
     if (incoming.some((e) => this.tokens.get(e.id) === "live")) {
       this.status.set(id, "ready");
-      this.heap.push({ id, rank: this.ranks.get(id) ?? 0, seq: this.seq++ });
+      const seq = this.seq++;
+      const instant = this.predictCached(this.index.nodes.get(id)!);
+      if (instant) this.cachedReady.add(id);
+      this.heap.push({ id, rank: this.ranks.get(id) ?? 0, seq, instant });
     } else {
       this.status.set(id, "skipped");
       this.opts.emit({ type: "step.skipped", nodeId: id });

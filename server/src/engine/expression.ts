@@ -55,7 +55,13 @@ export class ExpressionError extends Error {
 }
 
 /** Multi-character operators, longest first so the tokenizer is greedy. */
-const OPERATORS = ["===", "!==", "==", "!=", "<=", ">=", "&&", "||", "??", "<", ">", "+", "-", "*", "/", "%", "!", "?", ":", ".", ",", "(", ")", "[", "]", "{", "}"];
+const OPERATORS = ["===", "!==", "==", "!=", "<=", ">=", "&&", "||", "??", "<", ">", "+", "-", "*", "/", "%", "!", "?", ":", ".", ",", "(", ")", "[", "]", "{", "}", "|"];
+
+/** Closing quote for each opening quote; curly quotes come from local models and macOS text fields. */
+const QUOTES: Record<string, string> = { '"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019" };
+
+/** Jinja-style filter names that mean an existing function: `items | length` is `len(items)`. */
+const FILTER_ALIASES: Record<string, string> = { length: "len", count: "len", tojson: "json", int: "number", float: "number", d: "default" };
 
 /** Property names that could reach the host prototype chain. */
 const FORBIDDEN_PROPS = new Set(["__proto__", "prototype", "constructor"]);
@@ -79,10 +85,11 @@ export function tokenize(src: string): Token[] {
       i += m[0].length;
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if (Object.hasOwn(QUOTES, ch)) {
+      const close = QUOTES[ch]!;
       let j = i + 1;
       let out = "";
-      while (j < src.length && src[j] !== ch) {
+      while (j < src.length && src[j] !== close) {
         if (src[j] === "\\") {
           const next = src[j + 1];
           out += next === "n" ? "\n" : next === "t" ? "\t" : (next ?? "");
@@ -219,10 +226,25 @@ class Parser {
     return this.postfix();
   }
 
-  /** postfix := primary ('.' ident | '[' expr ']')* */
+  /** postfix := primary ('.' ident | '[' expr ']' | '|' ident ('(' args ')')?)* */
   private postfix(): Ast {
     let obj = this.primary();
     for (;;) {
+      if (this.accept("|")) {
+        // A filter is a call with the value so far as its first argument, binding as tightly as '.'.
+        const t = this.next();
+        if (t.kind !== "ident") throw new ExpressionError("Expected a function name after '|'", t.pos);
+        const fn = FILTER_ALIASES[t.value] ?? t.value;
+        if (!Object.hasOwn(BUILTINS, fn)) throw new ExpressionError(`Unknown function '${t.value}'`, t.pos);
+        const args: Ast[] = [obj];
+        if (this.accept("(") && !this.accept(")")) {
+          do args.push(this.ternary());
+          while (this.accept(","));
+          this.expect(")");
+        }
+        obj = { k: "call", fn, args };
+        continue;
+      }
       if (this.accept(".")) {
         const t = this.next();
         if (t.kind !== "ident") throw new ExpressionError("Expected a property name after '.'", t.pos);
@@ -347,6 +369,8 @@ const BUILTINS: Record<string, (...args: unknown[]) => unknown> = {
   /** Returns `fallback` when `v` is null/undefined/empty string. */
   default: (v, fallback) => (v === null || v === undefined || v === "" ? fallback : v),
   /** First `n` items of an array (or characters of text). */
+  first: (v) => (Array.isArray(v) ? (v[0] ?? null) : typeof v === "string" ? (v[0] ?? null) : null),
+  last: (v) => (Array.isArray(v) ? (v.at(-1) ?? null) : typeof v === "string" ? (v.at(-1) ?? null) : null),
   take: (v, n) => (Array.isArray(v) || typeof v === "string" ? v.slice(0, Number(n)) : v),
   /** Picks one field from every object in an array. */
   pluck: (v, key) => (Array.isArray(v) ? v.map((x) => (x && typeof x === "object" ? (x as Record<string, unknown>)[toText(key)] ?? null : null)) : []),
@@ -470,6 +494,31 @@ export function evaluate(src: string, scope: Record<string, unknown>): Json {
  * Lists the step ids an expression reads through `steps.<id>` or `steps["<id>"]`.
  * Used by the validator to reject references to steps that are not upstream.
  */
+/** `steps.<id>.<field>` reads with a literal field, as `{ step, field }` pairs. */
+export function collectStepFields(src: string): { step: string; field: string }[] {
+  const out: { step: string; field: string }[] = [];
+  const walk = (a: Ast): void => {
+    if (a.k === "member") {
+      const o = a.obj;
+      if (o.k === "member" && o.obj.k === "id" && o.obj.name === "steps" && o.prop.k === "lit" && typeof o.prop.v === "string" && a.prop.k === "lit" && typeof a.prop.v === "string") out.push({ step: o.prop.v, field: a.prop.v });
+      walk(a.obj);
+      walk(a.prop);
+    } else if (a.k === "call") a.args.forEach(walk);
+    else if (a.k === "unary") walk(a.arg);
+    else if (a.k === "bin") {
+      walk(a.left);
+      walk(a.right);
+    } else if (a.k === "cond") {
+      walk(a.test);
+      walk(a.yes);
+      walk(a.no);
+    } else if (a.k === "arr") a.items.forEach(walk);
+    else if (a.k === "obj") a.pairs.forEach((p) => walk(p.value));
+  };
+  walk(parseExpression(src));
+  return out;
+}
+
 export function collectStepRefs(src: string): string[] {
   const refs = new Set<string>();
   /** Walks the AST looking for member accesses rooted at the `steps` identifier. */

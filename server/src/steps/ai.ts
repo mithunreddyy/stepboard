@@ -64,6 +64,7 @@ export const llmStep: StepDefinition = {
   usesModel: true,
   retryable: true,
   baseWeightMs: 2500,
+  outputFields: () => ["text", "data", "model"],
   validate: checkLlm,
   /** Calls the model; parses JSON when requested and, with a schema, re-asks until it fits. */
   async run(config, ctx) {
@@ -136,6 +137,7 @@ export const aiRouteStep: StepDefinition = {
     model: "",
     cache: false,
   }),
+  outputFields: () => ["branch", "reason"],
   handles: (node) => branchesOf(node).map((b) => b.name),
   cacheable: optedIn,
   usesModel: true,

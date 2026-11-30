@@ -49,6 +49,7 @@ import { buildReport, firstTable } from "../report/model.ts";
 import { compilePdf } from "../report/pdf.ts";
 import type { RunManager } from "../runs/run-manager.ts";
 import { DRAFT_SAMPLE_CHARS, draftSchema } from "../files/draft.ts";
+import type { ModelLane } from "../engine/lane.ts";
 import { MAX_FILE_BYTES, type FileRepo } from "../files/repo.ts";
 import { describeCatalog } from "../steps/registry.ts";
 import { HttpError, Router, type Request } from "./router.ts";
@@ -72,6 +73,10 @@ export interface ApiDeps {
   /** Path of a TeX engine for report PDFs, or null when none is installed. */
   pdfEngine?: string | null;
   files?: FileRepo;
+  /** The provider for the Composer and Draft fields (top priority in the model lane). */
+  composerAi?: AiProvider;
+  /** The shared model lane, so the Composer's test runs wait with their timers paused. */
+  lane?: ModelLane;
 }
 
 /** Narrows an unknown body to an object (or throws 400). */
@@ -276,7 +281,7 @@ export function createApi(d: ApiDeps): Router {
     for (const name of names) fileOr404(name, 400);
     const frozen = names.length ? files().current(names) : undefined;
     const composerFiles = frozen ? Object.values(frozen).map((f) => ({ name: f.name, type: f.type, preview: filePreview(f.type, f.text) })) : undefined;
-    const result = await composeWorkflow(description, d.ai, d.registry, { model, signal: AbortSignal.timeout(300_000), files: composerFiles, frozen });
+    const result = await composeWorkflow(description, d.composerAi ?? d.ai, d.registry, { lane: d.lane, rawAi: d.ai, model, signal: AbortSignal.timeout(300_000), files: composerFiles, frozen });
     if (b.save) {
       const wf = changed(d.workflows.create({ name: result.name, description: result.description, graph: result.graph }));
       return { ...result, workflow: wf };
@@ -341,7 +346,7 @@ export function createApi(d: ApiDeps): Router {
     if (!description) throw new HttpError(400, "Describe what to get out of the file first");
     const sample = typeof b.file === "string" && b.file ? files().text(fileOr404(b.file).name)!.text.slice(0, DRAFT_SAMPLE_CHARS) : undefined;
     try {
-      return { schema: await draftSchema(d.ai, description, { sample, model: typeof b.model === "string" && b.model ? b.model : undefined }) };
+      return { schema: await draftSchema(d.composerAi ?? d.ai, description, { sample, model: typeof b.model === "string" && b.model ? b.model : undefined }) };
     } catch (err) {
       throw new HttpError(422, (err as Error).message);
     }

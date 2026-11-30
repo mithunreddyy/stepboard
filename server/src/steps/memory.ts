@@ -98,6 +98,7 @@ export const onlyNewStep: StepDefinition = {
     { key: "identity", label: "Identity field", kind: "text", help: "The field that tells items apart, e.g. id or link. Blank compares whole items." },
   ],
   defaults: () => ({ items: "{{ input.items }}", identity: "id" }),
+  outputFields: () => ["new", "seen", "counts"],
   handles: () => null,
   cacheable: () => false,
   retryable: false,

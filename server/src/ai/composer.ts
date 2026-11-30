@@ -14,10 +14,11 @@
  *     is recorded for the UI. The result gets an automatic layered layout.
  */
 import { RunExecutor } from "../engine/executor.ts";
+import type { ModelLane } from "../engine/lane.ts";
 import type { StepRegistry } from "../engine/step-definition.ts";
 import { validateGraph } from "../engine/graph.ts";
 import { autoLayout } from "../engine/layout.ts";
-import { analyseTemplates, resolveDeep } from "../engine/template.ts";
+import { analyseTemplates, fixBraces, resolveDeep } from "../engine/template.ts";
 import type { Edge, EngineEvent, FrozenFile, Issue, Json, JsonObject, StepNode, WorkflowGraph } from "../engine/types.ts";
 import { extractJson, MockProvider, type AiProvider } from "./provider.ts";
 
@@ -180,7 +181,8 @@ export function normalise(raw: unknown, registry: StepRegistry): { name: string;
       while (used.has(id)) id = `${id}_${i + 1}`;
       used.add(id);
       rename.set(original, id);
-      const config = { ...(def?.defaults() ?? {}), ...((n.config && typeof n.config === "object" ? n.config : {}) as JsonObject) };
+      const given = (n.config && typeof n.config === "object" ? n.config : {}) as JsonObject;
+      const config = { ...(def?.defaults() ?? {}), ...(fixBraces(given, def?.rawKeys ?? []) as JsonObject) };
       return { id, type, name: str(n, "name", "label") || def?.label || type, config, position: { x: 0, y: 0 } };
     });
 
@@ -254,7 +256,7 @@ export function canDryRun(graph: WorkflowGraph, withModel: boolean): boolean {
  * Executes a draft on its trigger's sample input when every step is side-effect free.
  * Returns the runtime error to send back to the model, or null if it ran (or was not safe to run).
  */
-export async function dryRun(graph: WorkflowGraph, registry: StepRegistry, opts: { ai?: AiProvider; model?: string; files?: Record<string, FrozenFile> } = {}): Promise<string | null> {
+export async function dryRun(graph: WorkflowGraph, registry: StepRegistry, opts: { ai?: AiProvider; model?: string; files?: Record<string, FrozenFile>; timeoutMs?: number; lane?: ModelLane } = {}): Promise<string | null> {
   if (!canDryRun(graph, !!opts.ai)) return null;
   const sample = graph.nodes.find((n) => n.type === "trigger")?.config.sampleInput ?? {};
   const skipped = new Set<string>();
@@ -269,7 +271,10 @@ export async function dryRun(graph: WorkflowGraph, registry: StepRegistry, opts:
     if (e.type === "step.completed") outputs.set(e.nodeId, (e.data?.output ?? null) as Json);
     if (e.type === "step.failed" && !e.data?.cancelled) failedStep = e.nodeId;
   };
-  const outcome = await new RunExecutor({ runId: "dry-run", graph, input: sample, registry, ai: opts.ai ?? new MockProvider(), model: opts.model, emit, stepTimeoutMs: 45_000, files: opts.files }).execute();
+  const outcome = await new RunExecutor({ runId: "dry-run", graph, input: sample, registry, ai: opts.ai ?? new MockProvider(), model: opts.model, emit, stepTimeoutMs: opts.timeoutMs ?? 45_000, files: opts.files,
+    // With the lane, AI steps wait for the model with their timer paused, ahead of all run work.
+    ...(opts.lane ? { lane: opts.lane, interactive: true, priorityBase: Number.POSITIVE_INFINITY } : {}),
+  }).execute();
   // A web page where data was expected is the most common wrong path; say so before anything else.
   for (const n of graph.nodes.filter((x) => x.type === "http")) {
     const out = outputs.get(n.id) as { body?: Json; headers?: Record<string, Json> } | undefined;
@@ -324,7 +329,7 @@ export async function composeWorkflow(
   description: string,
   ai: AiProvider,
   registry: StepRegistry,
-  opts: { model?: string; signal?: AbortSignal; files?: ComposerFile[]; frozen?: Record<string, FrozenFile> } = {},
+  opts: { model?: string; signal?: AbortSignal; files?: ComposerFile[]; frozen?: Record<string, FrozenFile>; lane?: ModelLane; rawAi?: AiProvider; dryRunTimeoutMs?: number } = {},
 ): Promise<ComposeResult> {
   const system = composerSystemPrompt(registry, opts.files ?? []);
   const fileNames = opts.files?.length ? opts.files.map((f) => f.name) : null;
@@ -349,7 +354,8 @@ export async function composeWorkflow(
     const issues = validateGraph(draft.graph, registry, undefined, opts.frozen ? new Set(Object.keys(opts.frozen)) : undefined);
     const errors = composerProblems(draft.graph, issues);
     if (!errors.length) {
-      const failure = await dryRun(draft.graph, registry, { ai, model: opts.model ?? ai.defaultModel, files: opts.frozen });
+      // The test run takes the unwrapped provider plus the lane, so the executor can pause timers.
+      const failure = await dryRun(draft.graph, registry, { ai: opts.lane && opts.rawAi ? opts.rawAi : ai, lane: opts.rawAi ? opts.lane : undefined, model: opts.model ?? ai.defaultModel, files: opts.frozen, timeoutMs: opts.dryRunTimeoutMs });
       if (failure) errors.push(failure);
     }
     attempts.push({ round, errors });

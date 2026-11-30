@@ -29,6 +29,7 @@ export const httpStep: StepDefinition = {
   cacheable: (node) => node.config.cache === true && toText(node.config.method || "GET").toUpperCase() === "GET",
   retryable: true,
   baseWeightMs: 600,
+  outputFields: () => ["status", "ok", "headers", "body"],
   /** Performs the request and normalises the response into JSON. */
   async run(config, ctx) {
     const method = toText(config.method || "GET").toUpperCase();

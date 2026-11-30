@@ -24,6 +24,7 @@ import type { EngineEvent, Json, RunEvent, RunStatus, StepNode, WorkflowGraph } 
 import { redact, unredact } from "../engine/redact.ts";
 import { seenToCommit } from "../steps/memory.ts";
 import type { FileRepo } from "../files/repo.ts";
+import type { ModelLane } from "../engine/lane.ts";
 import type { ApprovalRepo, MemoryRepo, RunRecord, RunRepo, SecretRepo, SeenRepo, SqliteStepCache, StatsRepo, WorkflowRepo } from "../db/repositories.ts";
 import { ConflictError, NotFoundError } from "../db/repositories.ts";
 import { SKIPPABLE_TRIGGERS } from "../triggers/failure.ts";
@@ -55,6 +56,8 @@ export interface RunManagerDeps {
   memory?: MemoryRepo;
   seen?: SeenRepo;
   files?: FileRepo;
+  /** Shared queue for model calls across all runs. */
+  lane?: ModelLane;
   concurrency?: number;
   stepTimeoutMs?: number;
 }
@@ -73,6 +76,8 @@ export interface StartOptions {
   seed?: Map<string, CachedResult>;
   forkedFrom?: { runId: string; nodeId: string } | null;
   existingRunId?: string;
+  /** Lane priority added to this run's ranks (a Map child gets its parent's Map step rank). */
+  priorityBase?: number;
 }
 
 /** A run in progress. */
@@ -178,7 +183,9 @@ export class RunManager {
     if (e.type === "step.completed" && e.nodeId && !e.data?.cached && !e.data?.seeded) {
       const node = run.graph.nodes.find((n) => n.id === e.nodeId);
       if (node && node.type !== "approval" && node.type !== "trigger" && typeof e.data?.durationMs === "number") {
-        this.deps.stats.record(run.workflowId, node.id, e.data.durationMs);
+        // Time spent waiting for the model lane says nothing about the step itself.
+        const laneWait = typeof e.data.laneWaitMs === "number" ? e.data.laneWaitMs : 0;
+        this.deps.stats.record(run.workflowId, node.id, Math.max(0, e.data.durationMs - laneWait));
       }
     }
     this.publish({ kind: "event", event });
@@ -240,10 +247,13 @@ export class RunManager {
       stepTimeoutMs: this.deps.stepTimeoutMs,
       weightOf: this.weightFor(wf.id),
       emit: (e) => this.record(run, e),
-      runChild: (workflowId, input, signal) => this.runChild(run.id, workflowId, input, signal, run.model),
-      startChild: (workflowId, input) => {
+      lane: this.deps.lane,
+      interactive: this.isInteractive(run),
+      priorityBase: opts.priorityBase ?? 0,
+      runChild: (workflowId, input, signal, priorityBase) => this.runChild(run.id, workflowId, input, signal, run.model, priorityBase),
+      startChild: (workflowId, input, priorityBase) => {
         this.checkDepth(run.id);
-        return this.start({ workflowId, input, trigger: "map", parentRunId: run.id, model: run.model }).id;
+        return this.start({ workflowId, input, trigger: "map", parentRunId: run.id, model: run.model, priorityBase }).id;
       },
       waitForApproval: (nodeId, message, details, signal) => this.waitForApproval(run, nodeId, message, details, signal),
     });
@@ -291,9 +301,9 @@ export class RunManager {
   }
 
   /** Starts a child run for `map` and propagates cancellation; rejects if the child does not succeed. */
-  private async runChild(parentRunId: string, workflowId: string, input: Json, signal: AbortSignal, model: string | null): Promise<Json> {
+  private async runChild(parentRunId: string, workflowId: string, input: Json, signal: AbortSignal, model: string | null, priorityBase = 0): Promise<Json> {
     this.checkDepth(parentRunId);
-    const child = this.start({ workflowId, input, trigger: "map", parentRunId, model });
+    const child = this.start({ workflowId, input, trigger: "map", parentRunId, model, priorityBase });
     /** Cancels the child when the parent is aborted. */
     const onAbort = () => this.active.get(child.id)?.executor.cancel();
     signal.addEventListener("abort", onAbort, { once: true });
@@ -304,6 +314,13 @@ export class RunManager {
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
+  }
+
+  /** A person is waiting for runs started by hand or re-run from a step, and for their Map children. */
+  private isInteractive(run: RunRecord): boolean {
+    let root: { trigger: string; parentRunId: string | null } | undefined = run;
+    for (let i = 0; i < 20 && root?.parentRunId; i++) root = this.deps.runs.get(root.parentRunId) ?? undefined;
+    return root?.trigger === "manual" || root?.trigger === "fork";
   }
 
   /** Workflows can map into each other (A maps B maps A); cap the nesting instead of recursing forever. */

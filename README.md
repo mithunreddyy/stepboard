@@ -10,13 +10,22 @@ outbound requests are the ones your workflows make.
 
 - **Runs you can see.** After a run, every wire is solid (control flowed), dashed (branch not
   taken) or moving (running now). A scrubber replays the run event by event.
+- **Templates that forgive common habits.** `{{ steps.extract.data.skills | join(', ') }}` works
+  like `join(...)`, curly quotes count as quotes, and the board names the real output fields when
+  a step reads one that doesn't exist (`steps.fetch.result` on an HTTP step).
 - **Re-run from any step.** Edit a step, open an old run, and re-run from that step. Everything
   the edit can't affect is reused from the earlier run; only the edited step and what follows run
   again.
 - **Unchanged steps are free.** Pure steps are cached by a hash of their resolved inputs, so a
   second run only recomputes what changed.
-- **The slow chain starts first.** The scheduler learns each step's duration and, under a
-  concurrency limit, starts the head of the slowest remaining chain before shorter ones.
+- **The slow chain starts first.** The scheduler learns each step's duration and starts the head
+  of the slowest remaining chain first, and a step whose result is already cached runs before
+  anything else. While a run goes, it re-estimates each step's remaining work from what actually
+  happened and uses that to decide which waiting AI request the model answers next.
+- **One queue for the model.** Your local model answers one request at a time, so every AI step,
+  in every run, waits in one shared queue instead of piling up inside Ollama. Runs you started
+  (and the Composer) go before scheduled ones, the step on the longest remaining path goes next,
+  and nothing waits forever. While an AI step waits, HTTP and code steps keep running.
 - **Describe a workflow.** The Composer drafts a graph with a local model, checks it, test-runs
   it on its own sample input, and sends any problem back to the model before opening it.
 - **Approvals survive restarts.** A run waiting for a human is rebuilt from its event journal
@@ -62,7 +71,8 @@ own model, including steps inside Map child runs, and is shown on the run. Witho
 | `STEPBOARD_COMPOSER_MODEL` | `qwen3.5:9b` | Model for the Composer, used when installed |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama server |
 | `STEPBOARD_AI_URL` | `http://127.0.0.1:8080/v1` | Base URL when `STEPBOARD_AI=openai` |
-| `STEPBOARD_CONCURRENCY` | `4` | Steps running at once per run |
+| `STEPBOARD_CONCURRENCY` | `4` | Steps running at once per run (not counting steps waiting for the model) |
+| `STEPBOARD_MODEL_SLOTS` | `1` | Model requests at once across all runs; match `OLLAMA_NUM_PARALLEL` |
 
 ## Triggers
 
@@ -209,12 +219,12 @@ npm test
 npm run typecheck
 ```
 
-226 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
+254 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
 priority order, retries, timeouts, the sandbox, approvals releasing their slot, seeding), the
 API (CRUD with version conflicts, approvals, crash recovery, smart fork, webhooks, map fan-out),
 the Composer (repair loop, dry run, JSON repair), cron and catch-up, the folder and page
 triggers, secret webhook URLs, secret redaction, workflow memory and Only new items, failure handlers,
-schema-checked AI answers, time zones and daylight saving, the PDF reader and the Files library (frozen versions, Read file, the Composer's file previews), skipping overlapping runs, Map without waiting, the job search workflows against a stand-in freehire, and run reports (layout by shape, LaTeX escaping, CSV quoting, downloads). They use a mock model, so they need no
+schema-checked AI answers, time zones and daylight saving, the PDF reader and the Files library (frozen versions, Read file, the Composer's file previews), skipping overlapping runs, Map without waiting, the model lane and live ranks, the job search workflows against a stand-in freehire, and run reports (layout by shape, LaTeX escaping, CSV quoting, downloads). They use a mock model, so they need no
 Ollama.
 
 ## Limits

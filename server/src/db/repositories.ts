@@ -242,6 +242,10 @@ export class SqliteStepCache implements StepCache {
   }
 
   /** Looks up a result and counts the hit. */
+  has(key: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM step_cache WHERE key = ?").get(key);
+  }
+
   get(key: string): CachedResult | undefined {
     const r = this.db.prepare("SELECT result FROM step_cache WHERE key = ?").get(key) as { result: string } | undefined;
     if (!r) return undefined;

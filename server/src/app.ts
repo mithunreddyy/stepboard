@@ -14,6 +14,8 @@ import { FileRepo } from "./files/repo.ts";
 import { createApi } from "./http/api.ts";
 import { sendJson } from "./http/router.ts";
 import { RunManager, SkippedError } from "./runs/run-manager.ts";
+import { lanedProvider } from "./ai/laned.ts";
+import { ModelLane } from "./engine/lane.ts";
 import { createRegistry } from "./steps/registry.ts";
 import { TriggerHub, type TriggerContext, type TriggerSource } from "./triggers/hub.ts";
 import { findEngine } from "./report/pdf.ts";
@@ -35,6 +37,8 @@ export interface AppOptions {
   composerModel?: string;
   /** TeX engine for report PDFs; undefined looks one up on PATH, null turns PDFs off. */
   pdfEngine?: string | null;
+  /** Model requests served at once across all runs (match OLLAMA_NUM_PARALLEL); default 1. */
+  modelSlots?: number;
   /** Folder for uploaded files' bytes; defaults to `files/` beside the database. */
   filesDir?: string;
 }
@@ -137,7 +141,10 @@ export function createApp(opts: AppOptions) {
   const scratchFiles = !opts.filesDir && opts.dbPath === ":memory:" ? mkdtempSync(join(tmpdir(), "stepboard-files-")) : null;
   const files = new FileRepo(db, opts.filesDir ?? scratchFiles ?? join(dirname(opts.dbPath), "files"));
   const registry = createRegistry();
-  const manager = new RunManager({ workflows, runs, approvals, stats, cache, registry, secrets, memory, seen, files, ai: opts.ai, concurrency: opts.concurrency });
+  const lane = new ModelLane(opts.modelSlots ?? 1);
+  // The Composer and Draft fields are dialogs a person is watching: first in the lane.
+  const composerAi = lanedProvider(opts.ai, lane, () => ({ priority: Number.POSITIVE_INFINITY, interactive: true }));
+  const manager = new RunManager({ workflows, runs, approvals, stats, cache, registry, secrets, memory, seen, files, lane, ai: opts.ai, concurrency: opts.concurrency });
   if (opts.examplesDir) seedExamples(workflows, opts.examplesDir);
   const recovered = manager.recover();
 
@@ -184,7 +191,7 @@ export function createApp(opts: AppOptions) {
     if (run) failure.runFinished(run);
   }
 
-  const api = createApi({ workflows, runs, approvals, cache, manager, registry, secrets, memory, seen, files, triggers, triggerState, pdfEngine: opts.pdfEngine === undefined ? findEngine() : opts.pdfEngine, ai: opts.ai, composerModel: opts.composerModel });
+  const api = createApi({ workflows, runs, approvals, cache, manager, registry, secrets, memory, seen, files, triggers, triggerState, pdfEngine: opts.pdfEngine === undefined ? findEngine() : opts.pdfEngine, ai: opts.ai, composerAi, lane, composerModel: opts.composerModel });
 
   const server: Server = createServer(async (req, res) => {
     try {
@@ -226,5 +233,5 @@ export function createApp(opts: AppOptions) {
     if (scratchFiles) rmSync(scratchFiles, { recursive: true, force: true });
   }
 
-  return { server, manager, workflows, runs, approvals, registry, secrets, triggerState, memory, seen, files, triggers, recovered, ticker, close };
+  return { server, manager, workflows, runs, approvals, registry, secrets, triggerState, memory, seen, files, lane, stats, triggers, recovered, ticker, close };
 }
