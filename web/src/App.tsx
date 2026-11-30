@@ -9,6 +9,7 @@ import { ApprovalsView } from "./components/ApprovalsView.tsx";
 import { ComposerDialog } from "./components/ComposerDialog.tsx";
 import { ReportView } from "./components/ReportView.tsx";
 import { SecretsView } from "./components/SecretsView.tsx";
+import { FilesView } from "./components/FilesView.tsx";
 import { Sidebar, SidebarToggle } from "./components/Sidebar.tsx";
 import { Workspace } from "./components/Workspace.tsx";
 import { useLive } from "./lib/live.ts";
@@ -16,13 +17,14 @@ import { useMediaQuery } from "./lib/media.ts";
 import type { CatalogStep, Health, WorkflowSummary } from "./types.ts";
 
 /** Parsed hash route. */
-type Route = { view: "board"; id: string | null } | { view: "approvals" } | { view: "secrets" } | { view: "report"; runId: string };
+type Route = { view: "board"; id: string | null } | { view: "approvals" } | { view: "secrets" } | { view: "files" } | { view: "report"; runId: string };
 
 /** Reads the current route from `#/w/<id>`, `#/approvals` or `#/secrets`. */
 function readRoute(): Route {
   const h = window.location.hash;
   if (h.startsWith("#/approvals")) return { view: "approvals" };
   if (h.startsWith("#/secrets")) return { view: "secrets" };
+  if (h.startsWith("#/files")) return { view: "files" };
   const report = /^#\/runs\/([\w-]+)\/report/.exec(h);
   if (report) return { view: "report", runId: report[1]! };
   const m = /^#\/w\/([\w-]+)/.exec(h);
@@ -152,6 +154,7 @@ export function App() {
   const main = useMemo(() => {
     if (route.view === "approvals") return <ApprovalsView onCountChange={setPendingStable} openMenu={() => setDrawer(true)} />;
     if (route.view === "secrets") return <SecretsView openMenu={() => setDrawer(true)} />;
+    if (route.view === "files") return <FilesView openMenu={() => setDrawer(true)} />;
     if (route.view === "report") return <ReportView runId={route.runId} health={health} openMenu={() => setDrawer(true)} />;
     if (!ready || !currentId)
       return (
@@ -221,6 +224,11 @@ export function App() {
         }}
         onSecrets={() => {
           window.location.hash = "#/secrets";
+          setDrawer(false);
+          setPeek(false);
+        }}
+        onFiles={() => {
+          window.location.hash = "#/files";
           setDrawer(false);
           setPeek(false);
         }}

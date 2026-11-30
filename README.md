@@ -112,6 +112,36 @@ The trigger step's card says how the workflow starts and when it last checked or
 - The inspector lists what a workflow remembers, with Forget per key, and how many items an
   Only new items step remembers, with Forget all.
 
+## Files
+
+The Files page in the sidebar is a library of files that any workflow can read: PDF, plain text,
+Markdown, CSV and JSON, up to 10 MB each. Upload a file once (your resume, notes, a list of
+companies) and every workflow that uses it reads the new version after you replace it.
+
+- **Text you can fix.** PDFs are read on your machine by a built-in reader, and the text it found
+  is shown in an editable box. Correct anything it got wrong and save; the PDF itself is not
+  changed. Scanned (image-only) and password-protected PDFs can't be read. CSV files show their
+  first rows as a table and JSON files their value.
+- **Linking.** Open a workflow's trigger step and check the files it uses. Any step then reads
+  `{{ files.<name>.text }}`, `{{ files.<name>.data }}` (the rows of a CSV, the value of a JSON
+  file) or `{{ files.<name>.hash }}`. The board flags a step that reads a file the workflow doesn't
+  link, and a link to a file that is no longer in the library.
+- **Runs keep their version.** A run reads each file as it was when the run started, even if you
+  replace or delete it while the run waits for an approval or the server restarts. The run report
+  lists each file with the start of its version hash. Re-running from a step reads the current
+  versions.
+- **Read file step.** Choose a linked file and describe what you want from it in plain words, for
+  example "my skills, years of experience, and last three job titles with dates". Draft fields
+  from description asks your local model to propose the shape once; edit it if needed. Every run
+  then asks for exactly those fields, checked like an AI Prompt step's schema, and asks again
+  when the answer doesn't fit. A blank description returns the text; CSV and JSON files come back
+  as data without a model. The answer is cached until the file changes, so a scheduled workflow
+  reads an unchanged resume once. The model gets the first 24 000 characters of a long file.
+- **Composer.** Describing a workflow can include files: check them in the dialog, and the model
+  sees the start of each one and the new workflow is linked to them.
+- Renaming a file updates the workflows that link it. Files are stored beside the database in a
+  `files` folder; only text the library or a stored run still uses is kept.
+
 ## Checked AI output
 
 With JSON output on, an AI Prompt step can declare the shape it expects as a JSON Schema. An answer
@@ -156,12 +186,12 @@ npm test
 npm run typecheck
 ```
 
-162 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
+206 server tests cover the expression language, the scheduler (diamond joins, skip cascades,
 priority order, retries, timeouts, the sandbox, approvals releasing their slot, seeding), the
 API (CRUD with version conflicts, approvals, crash recovery, smart fork, webhooks, map fan-out),
 the Composer (repair loop, dry run, JSON repair), cron and catch-up, the folder and page
 triggers, secret webhook URLs, secret redaction, workflow memory and Only new items, failure handlers,
-schema-checked AI answers, time zones and daylight saving, and run reports (layout by shape, LaTeX escaping, CSV quoting, downloads). They use a mock model, so they need no
+schema-checked AI answers, time zones and daylight saving, the PDF reader and the Files library (frozen versions, Read file, the Composer's file previews), and run reports (layout by shape, LaTeX escaping, CSV quoting, downloads). They use a mock model, so they need no
 Ollama.
 
 ## Limits
@@ -181,9 +211,10 @@ Ollama.
 
 ```
 server/src/engine   graph algorithms, scheduler, cache, expressions (no I/O)
-server/src/steps    the 11 step types
+server/src/steps    the 14 step types
 server/src/runs     run lifecycle: journal, approvals, fork, recovery
-server/src/triggers trigger hub and sources: schedule, folder, page
+server/src/triggers trigger hub and sources: schedule, folder, page, failure
+server/src/files    the Files library: PDF reader, CSV/JSON parsing, storage, field drafts
 server/src/ai       model providers and the Composer
 server/src/db       SQLite schema and repositories
 server/src/http     router and API

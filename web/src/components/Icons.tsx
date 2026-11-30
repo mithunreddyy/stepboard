@@ -42,6 +42,13 @@ export const KeyIcon = (p: IconProps) => (
   </Svg>
 );
 
+export const FileIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 1.75h5l3 3v9.5H4z" />
+    <path d="M9 1.75v3h3M6 8.5h4M6 11h4" />
+  </Svg>
+);
+
 export const SearchIcon = (p: IconProps) => (
   <Svg {...p}>
     <circle cx="7" cy="7" r="4.25" />

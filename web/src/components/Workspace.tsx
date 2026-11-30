@@ -137,7 +137,12 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
     (card ?? runsButton.current)?.focus();
   }, [selectedId]);
   /** The savable StepBoard graph, derived from the editing state. */
-  const graph = useMemo(() => fromFlow(nodes, edges), [nodes, edges]);
+  // graph.files is not part of the canvas, so it is kept here and added back for saving.
+  const [files, setFiles] = useState<string[] | undefined>(undefined);
+  const graph = useMemo(() => {
+    const g = fromFlow(nodes, edges);
+    return files === undefined ? g : { ...g, files };
+  }, [nodes, edges, files]);
   const trigger = graph.nodes.find((n) => n.type === "trigger");
 
   /** Loads the workflow and its run history. */
@@ -148,6 +153,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
       setDetail(wf);
       setNodes(f.nodes);
       setEdges(f.edges);
+      setFiles(wf.graph.files);
       setIssues(wf.issues);
       version.current = wf.version;
       lastSaved.current = JSON.stringify(wf.graph);
@@ -590,6 +596,8 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                   workflowId={workflowId}
                   onChange={updateStep}
                   triggerStatus={triggerStatus}
+                  linkedFiles={files ?? []}
+                  onLinkedFiles={setFiles}
                   onDelete={() => deleteStep(selected.id)}
                 />
               ) : (

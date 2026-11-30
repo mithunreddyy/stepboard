@@ -4,8 +4,9 @@
  */
 import type { StepRegistry } from "./step-definition.ts";
 import { INTERVAL_UNITS, isTimeZone, parseCron } from "../triggers/cron.ts";
-import { analyseTemplates } from "./template.ts";
-import type { Edge, Issue, StepNode, WorkflowGraph } from "./types.ts";
+import { toText } from "./expression.ts";
+import { analyseTemplates, templateExpressions } from "./template.ts";
+import type { Edge, Issue, Json, StepNode, WorkflowGraph } from "./types.ts";
 
 /** Pre-computed adjacency for a graph; built once per run/validation. */
 export interface GraphIndex {
@@ -156,13 +157,22 @@ function secretRefs(config: unknown): Set<string> {
   return out;
 }
 
+/** Names read as `files.<name>` or `files['<name>']` inside a step's `{{ }}` expressions. */
+function fileRefs(config: Json, rawKeys: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const text of templateExpressions(config, rawKeys)) for (const m of text.matchAll(/\bfiles\s*(?:\.\s*([A-Za-z0-9_]+)|\[\s*["']([A-Za-z0-9_]+)["']\s*\])/g)) out.add((m[1] ?? m[2])!);
+  return out;
+}
+
 /**
  * Full static validation. Errors block a run; warnings are shown on the board.
  * Checks: ids, unknown types, single trigger, dangling edges, branch handles, cycles,
  * reachability, template syntax, and that every `steps.X` reference points upstream.
  */
-export function validateGraph(graph: WorkflowGraph, registry: StepRegistry, secretNames?: Set<string>): Issue[] {
+export function validateGraph(graph: WorkflowGraph, registry: StepRegistry, secretNames?: Set<string>, fileNames?: Set<string>): Issue[] {
   const issues: Issue[] = [];
+  const linked = new Set(graph.files ?? []);
+  if (fileNames) for (const f of linked) if (!fileNames.has(f)) issues.push({ level: "error", message: `File '${f}' is not in the library` });
   const seen = new Set<string>();
   for (const n of graph.nodes) {
     if (!ID_RE.test(n.id)) issues.push({ level: "error", nodeId: n.id, message: `Step id '${n.id}' must be letters, digits or _ and not start with a digit` });
@@ -208,6 +218,8 @@ export function validateGraph(graph: WorkflowGraph, registry: StepRegistry, secr
     const { errors, refs } = analyseTemplates(n.config, def.rawKeys);
     for (const err of errors) issues.push({ level: "error", nodeId: n.id, message: err });
     if (secretNames) for (const name of secretRefs(n.config)) if (!secretNames.has(name)) issues.push({ level: "error", nodeId: n.id, message: `Unknown secret '${name}'` });
+    if (n.type === "read_file" && !linked.has(toText(n.config.file))) issues.push({ level: "error", nodeId: n.id, message: n.config.file ? `Read file: '${toText(n.config.file)}' is not one of this workflow's files` : "Read file: choose one of this workflow's files" });
+    for (const name of fileRefs(n.config, def.rawKeys ?? [])) if (!linked.has(name)) issues.push({ level: "error", nodeId: n.id, message: `Step reads files.${name}, but this workflow does not use that file` });
     if (!cyclic.length) {
       const up = ancestors(index, n.id);
       for (const r of refs) {

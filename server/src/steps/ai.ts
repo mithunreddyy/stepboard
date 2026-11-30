@@ -5,7 +5,8 @@
  * temperature is 0; with caching on, re-running an unchanged prompt costs nothing.
  */
 import { extractJson } from "../ai/provider.ts";
-import { checkSchema, SUPPORTED_KEYWORDS, validateShape } from "../ai/schema.ts";
+import { askForShape } from "../ai/ask.ts";
+import { checkSchema, SUPPORTED_KEYWORDS } from "../ai/schema.ts";
 import type { StepDefinition } from "../engine/step-definition.ts";
 import { toText } from "../engine/expression.ts";
 import type { Issue, Json, JsonObject, StepNode } from "../engine/types.ts";
@@ -15,32 +16,25 @@ function optedIn(node: StepNode): boolean {
   return node.config.cache === true;
 }
 
-/** Model calls allowed for one answer when a schema is set: the first plus two re-asks. */
-const SHAPE_TRIES = 3;
-/** Problems quoted back to the model and in the error. */
-const SHOWN_PROBLEMS = 5;
-
 /** The schema to check answers against, or null when there is none to apply. */
 function schemaOf(config: JsonObject): JsonObject | null {
   const s = config.schema;
   return config.json === true && s && typeof s === "object" && !Array.isArray(s) && Object.keys(s).length ? (s as JsonObject) : null;
 }
 
-/** Up to five problems, with a count of the rest. */
-function listProblems(problems: string[]): string {
-  const shown = problems.slice(0, SHOWN_PROBLEMS).join("; ");
-  return problems.length > SHOWN_PROBLEMS ? `${shown} (and ${problems.length - SHOWN_PROBLEMS} more)` : shown;
+/** Board checks for a schema field, with messages prefixed by `label`. */
+export function checkSchemaField(node: StepNode, s: Json | undefined, label: string): Issue[] {
+  if (s === null || s === undefined || s === "") return [];
+  const { errors, ignored } = checkSchema(s);
+  return [
+    ...errors.map((m) => ({ level: "error" as const, nodeId: node.id, message: `${label}: ${m}` })),
+    ...(ignored.length ? [{ level: "warning" as const, nodeId: node.id, message: `${label} ignores: ${ignored.join(", ")}` }] : []),
+  ];
 }
 
 /** Board checks for the schema field; only applies while JSON output is on. */
 function checkLlm(node: StepNode): Issue[] {
-  const s = node.config.schema;
-  if (node.config.json !== true || s === null || s === undefined || s === "") return [];
-  const { errors, ignored } = checkSchema(s);
-  return [
-    ...errors.map((m) => ({ level: "error" as const, nodeId: node.id, message: `Schema: ${m}` })),
-    ...(ignored.length ? [{ level: "warning" as const, nodeId: node.id, message: `Schema ignores: ${ignored.join(", ")}` }] : []),
-  ];
+  return node.config.json === true ? checkSchemaField(node, node.config.schema, "Schema") : [];
 }
 
 /** A prompt → text or JSON step. */
@@ -91,23 +85,14 @@ export const llmStep: StepDefinition = {
       const data = config.json === true ? (extractJson(res.text) as Json) : res.text.trim();
       return { output: { text: res.text.trim(), data, model: res.model } };
     }
-    let problems: string[] = [];
-    for (let attempt = 1; attempt <= SHAPE_TRIES; attempt++) {
-      const text = attempt === 1 ? prompt : `${prompt}\n\nYour previous answer did not fit the required shape:\n${problems.slice(0, SHOWN_PROBLEMS).map((p) => `- ${p}`).join("\n")}\nAnswer again with JSON that fits.`;
-      const res = await request(text);
-      ctx.log(`${res.model} answered in ${res.ms} ms`);
-      let data: Json;
-      try {
-        data = extractJson(res.text) as Json;
-        problems = validateShape(data, schema);
-      } catch {
-        data = null;
-        problems = ["$: expected JSON, got text"];
-      }
-      if (!problems.length) return { output: { text: res.text.trim(), data, model: res.model } };
-      ctx.log(`Answer did not fit the schema (try ${attempt} of ${SHAPE_TRIES}): ${listProblems(problems)}`);
-    }
-    throw new Error(`Answer did not match the schema after ${SHAPE_TRIES} tries: ${listProblems(problems)}`);
+    const answer = await askForShape(ctx, {
+      prompt,
+      system: toText(config.system) || undefined,
+      schema,
+      model: toText(config.model) || undefined,
+      temperature: config.temperature === null || config.temperature === undefined ? undefined : Number(config.temperature),
+    });
+    return { output: answer };
   },
 };
 

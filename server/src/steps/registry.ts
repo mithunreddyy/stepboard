@@ -6,6 +6,7 @@ import { aiRouteStep, llmStep } from "./ai.ts";
 import { codeStep, conditionStep, delayStep, outputStep, transformStep, triggerStep } from "./core.ts";
 import { approvalStep, mapStep } from "./flow.ts";
 import { httpStep } from "./integration.ts";
+import { readFileStep } from "./files.ts";
 import { onlyNewStep, rememberStep } from "./memory.ts";
 
 /** All built-in step definitions in palette order. */
@@ -15,6 +16,7 @@ export const BUILTIN_STEPS: StepDefinition[] = [
   codeStep,
   rememberStep,
   onlyNewStep,
+  readFileStep,
   conditionStep,
   llmStep,
   aiRouteStep,

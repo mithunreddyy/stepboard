@@ -8,14 +8,14 @@
 import { useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "../lib/media.ts";
 import type { Health, WorkflowSummary } from "../types.ts";
-import { DescribeIcon, InboxIcon, KeyIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons.tsx";
+import { DescribeIcon, InboxIcon, FileIcon, KeyIcon, PlusIcon, SearchIcon, SidebarIcon } from "./Icons.tsx";
 
 /** Props for the sidebar. */
 interface Props {
   workflows: WorkflowSummary[] | null;
   loadError: string | null;
   currentId: string | null;
-  view: "board" | "approvals" | "secrets";
+  view: "board" | "approvals" | "secrets" | "files";
   pendingApprovals: number;
   health: Health | null;
   /** Drawer open (narrow screens). */
@@ -30,6 +30,7 @@ interface Props {
   onOpen: (id: string) => void;
   onApprovals: () => void;
   onSecrets: () => void;
+  onFiles: () => void;
   onNew: () => void;
   onCompose: () => void;
   onRetry: () => void;
@@ -122,6 +123,7 @@ export function Sidebar(p: Props) {
         {navItem("Describe a workflow", <DescribeIcon />, false, p.onCompose)}
         {navItem("Approvals", <InboxIcon />, view === "approvals", p.onApprovals, pendingApprovals > 0 ? <span className="count" aria-label={`${pendingApprovals} waiting`}>{pendingApprovals}</span> : null)}
         {navItem("Secrets", <KeyIcon />, view === "secrets", p.onSecrets)}
+        {navItem("Files", <FileIcon />, view === "files", p.onFiles)}
       </div>
 
       <label className="side-search">

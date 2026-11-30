@@ -23,6 +23,7 @@ import type { ApprovalDecision, StepMemory, StepRegistry } from "../engine/step-
 import type { EngineEvent, Json, RunEvent, RunStatus, StepNode, WorkflowGraph } from "../engine/types.ts";
 import { redact, unredact } from "../engine/redact.ts";
 import { seenToCommit } from "../steps/memory.ts";
+import type { FileRepo } from "../files/repo.ts";
 import type { ApprovalRepo, MemoryRepo, RunRecord, RunRepo, SecretRepo, SeenRepo, SqliteStepCache, StatsRepo, WorkflowRepo } from "../db/repositories.ts";
 import { ConflictError, NotFoundError } from "../db/repositories.ts";
 
@@ -44,6 +45,7 @@ export interface RunManagerDeps {
   secrets?: SecretRepo;
   memory?: MemoryRepo;
   seen?: SeenRepo;
+  files?: FileRepo;
   concurrency?: number;
   stepTimeoutMs?: number;
 }
@@ -195,7 +197,10 @@ export class RunManager {
     }
 
     const secrets = this.secrets();
+    // A new run (forks included) freezes the current versions; a resumed run reads what it froze.
+    const files = this.deps.files && (opts.existingRunId ? this.deps.files.frozen(run.id) : this.deps.files.freeze(run.id, graph.files ?? []));
     const executor = new RunExecutor({
+      files,
       runId: run.id,
       graph,
       input: unredact(run.input, secrets),

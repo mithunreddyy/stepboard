@@ -2,13 +2,15 @@
  * Composition root: wires database, repositories, registry, AI provider, run manager, cron
  * ticker, API and static file serving into one HTTP server. Tests call `createApp` directly.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { extname, join, normalize, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, extname, join, normalize, sep } from "node:path";
 import type { AiProvider } from "./ai/provider.ts";
 import { openDatabase } from "./db/database.ts";
 import { ApprovalRepo, MemoryRepo, RunRepo, SecretRepo, SeenRepo, SqliteStepCache, StatsRepo, TriggerStateRepo, WorkflowRepo } from "./db/repositories.ts";
 import type { WorkflowGraph } from "./engine/types.ts";
+import { FileRepo } from "./files/repo.ts";
 import { createApi } from "./http/api.ts";
 import { sendJson } from "./http/router.ts";
 import { RunManager } from "./runs/run-manager.ts";
@@ -33,6 +35,8 @@ export interface AppOptions {
   composerModel?: string;
   /** TeX engine for report PDFs; undefined looks one up on PATH, null turns PDFs off. */
   pdfEngine?: string | null;
+  /** Folder for uploaded files' bytes; defaults to `files/` beside the database. */
+  filesDir?: string;
 }
 
 /** `/hooks/<workflow id>/<secret>`: the one route other sites' pages may call. */
@@ -101,8 +105,11 @@ export function createApp(opts: AppOptions) {
   const triggerState = new TriggerStateRepo(db);
   const memory = new MemoryRepo(db);
   const seen = new SeenRepo(db);
+  // An in-memory database (tests) gets a throwaway folder, removed on close.
+  const scratchFiles = !opts.filesDir && opts.dbPath === ":memory:" ? mkdtempSync(join(tmpdir(), "stepboard-files-")) : null;
+  const files = new FileRepo(db, opts.filesDir ?? scratchFiles ?? join(dirname(opts.dbPath), "files"));
   const registry = createRegistry();
-  const manager = new RunManager({ workflows, runs, approvals, stats, cache, registry, secrets, memory, seen, ai: opts.ai, concurrency: opts.concurrency });
+  const manager = new RunManager({ workflows, runs, approvals, stats, cache, registry, secrets, memory, seen, files, ai: opts.ai, concurrency: opts.concurrency });
   if (opts.examplesDir) seedExamples(workflows, opts.examplesDir);
   const recovered = manager.recover();
 
@@ -142,7 +149,7 @@ export function createApp(opts: AppOptions) {
     if (run) failure.runFinished(run);
   }
 
-  const api = createApi({ workflows, runs, approvals, cache, manager, registry, secrets, memory, seen, triggers, triggerState, pdfEngine: opts.pdfEngine === undefined ? findEngine() : opts.pdfEngine, ai: opts.ai, composerModel: opts.composerModel });
+  const api = createApi({ workflows, runs, approvals, cache, manager, registry, secrets, memory, seen, files, triggers, triggerState, pdfEngine: opts.pdfEngine === undefined ? findEngine() : opts.pdfEngine, ai: opts.ai, composerModel: opts.composerModel });
 
   const server: Server = createServer(async (req, res) => {
     try {
@@ -181,7 +188,8 @@ export function createApp(opts: AppOptions) {
     server.closeAllConnections();
     await closed;
     db.close();
+    if (scratchFiles) rmSync(scratchFiles, { recursive: true, force: true });
   }
 
-  return { server, manager, workflows, runs, approvals, registry, secrets, triggerState, memory, seen, triggers, recovered, ticker, close };
+  return { server, manager, workflows, runs, approvals, registry, secrets, triggerState, memory, seen, files, triggers, recovered, ticker, close };
 }

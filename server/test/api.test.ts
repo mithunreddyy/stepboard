@@ -399,3 +399,51 @@ test("memory API lists and forgets", async () => {
     await app.close();
   }
 });
+
+test("composer prompt lists the requested files with previews", () => {
+  const prompt = composerSystemPrompt(createRegistry(), [
+    { name: "resume", type: "pdf", preview: "Jane Doe, data engineer" },
+    { name: "jobs", type: "csv", preview: "title,city\nEngineer,Pune" },
+  ]);
+  assert.match(prompt, /Files this workflow can read:/);
+  assert.ok(prompt.includes("- resume (pdf): read with {{ files.resume.text }}"));
+  assert.ok(prompt.includes("- jobs (csv): read with {{ files.jobs.text }} or {{ files.jobs.data }}"));
+  assert.ok(prompt.includes("Jane Doe, data engineer"));
+  assert.ok(prompt.includes("Use a read_file step to get structured fields out of a PDF, text or Markdown file."));
+  assert.ok(!composerSystemPrompt(createRegistry()).includes("Files this workflow can read:"));
+});
+
+test("a composed draft links the requested files and its test run can read them", async () => {
+  const ai = new MockProvider();
+  ai.respondWith(
+    () => true,
+    () =>
+      JSON.stringify({
+        name: "Echo resume",
+        nodes: [
+          { id: "start", type: "trigger", name: "Start", config: { sampleInput: {} } },
+          { id: "read", type: "transform", name: "Read", config: { value: "{{ files.resume.text }}" } },
+          { id: "result", type: "output", name: "Result", config: { value: "{{ steps.read }}" } },
+        ],
+        edges: [
+          { source: "start", target: "read", handle: null },
+          { source: "read", target: "result", handle: null },
+        ],
+      }),
+  );
+  const { app, call } = await boot("compose-files.db", ai);
+  try {
+    app.files.put("resume", "cv.txt", new TextEncoder().encode("Jane Doe"));
+    const res = await call("POST", "/api/compose", { description: "Echo my resume text back", files: ["resume"] });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.graph.files, ["resume"]);
+    assert.equal(res.body.tested, true);
+    assert.equal(res.body.attempts.length, 1);
+    assert.ok(ai.calls[0]!.system!.includes("Jane Doe"));
+    const unknown = await call("POST", "/api/compose", { description: "Echo my resume text back", files: ["nope"] });
+    assert.equal(unknown.status, 400);
+    assert.deepEqual(unknown.body, { error: "File 'nope' is not in the library" });
+  } finally {
+    await app.close();
+  }
+});

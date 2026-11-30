@@ -18,7 +18,7 @@ import type { StepRegistry } from "../engine/step-definition.ts";
 import { validateGraph } from "../engine/graph.ts";
 import { autoLayout } from "../engine/layout.ts";
 import { analyseTemplates, resolveDeep } from "../engine/template.ts";
-import type { Edge, EngineEvent, Issue, Json, JsonObject, StepNode, WorkflowGraph } from "../engine/types.ts";
+import type { Edge, EngineEvent, FrozenFile, Issue, Json, JsonObject, StepNode, WorkflowGraph } from "../engine/types.ts";
 import { extractJson, MockProvider, type AiProvider } from "./provider.ts";
 
 /**
@@ -69,8 +69,36 @@ export const KNOWN_APIS = `- GitHub repository: GET https://api.github.com/repos
 - Hacker News: GET https://hacker-news.firebaseio.com/v0/topstories.json → [ids]; GET https://hacker-news.firebaseio.com/v0/item/{id}.json → {title, url, score}
 - Books: GET https://openlibrary.org/search.json?q={words}&limit=5 → {docs: [{title, author_name, first_publish_year}]}`;
 
+/** A library file the Composer may build the workflow around. */
+export interface ComposerFile {
+  name: string;
+  type: FrozenFile["type"];
+  /** CSV: the header and first rows; others: the first 2 000 characters of text. */
+  preview: string;
+}
+
+/** Characters of a file's text shown to the Composer. */
+export const COMPOSER_PREVIEW_CHARS = 2_000;
+
+/** The Composer's preview of a file's text. */
+export function filePreview(type: FrozenFile["type"], text: string): string {
+  return type === "csv" ? text.split(/\r?\n/).slice(0, 6).join("\n") : text.slice(0, COMPOSER_PREVIEW_CHARS);
+}
+
+/** The prompt section describing the files a workflow can read. */
+function filesSection(files: ComposerFile[]): string {
+  if (!files.length) return "";
+  const list = files
+    .map((f) => {
+      const data = f.type === "csv" || f.type === "json" ? ` or {{ files.${f.name}.data }}` : "";
+      return `- ${f.name} (${f.type}): read with {{ files.${f.name}.text }}${data}\n  Starts with:\n${f.preview.replace(/^/gm, "    ")}`;
+    })
+    .join("\n");
+  return `\n\nFiles this workflow can read:\n${list}\nUse a read_file step to get structured fields out of a PDF, text or Markdown file. Its config: {"file": "<name>", "describe": "<what to get out of it>", "schema": <JSON Schema or null>}; its output is {data, file}. CSV and JSON files are already data in {{ files.<name>.data }}.`;
+}
+
 /** Builds the system prompt: rules, the step catalogue, verified APIs and an example. */
-export function composerSystemPrompt(registry: StepRegistry): string {
+export function composerSystemPrompt(registry: StepRegistry, files: ComposerFile[] = []): string {
   const catalogue = [...registry.values()]
     .map((s) => {
       const fixed = s.type === "ai_route" ? null : s.handles({ id: "x", type: s.type, name: "", config: s.defaults(), position: { x: 0, y: 0 } });
@@ -104,7 +132,7 @@ Step types:
 ${catalogue}
 
 Example:
-{"name":"Triage feedback","description":"Classify feedback and draft a reply","nodes":[{"id":"start","type":"trigger","name":"Feedback received","config":{"kind":"webhook","sampleInput":{"text":"The app crashes on login"}}},{"id":"route","type":"ai_route","name":"Classify","config":{"text":"{{ input.text }}","branches":[{"name":"bug","description":"Something is broken"},{"name":"other","description":"Anything else"}]}},{"id":"reply","type":"llm","name":"Draft reply","config":{"prompt":"Write a short apology for this bug report: {{ input.text }}"}},{"id":"result","type":"output","name":"Result","config":{"value":{"category":"{{ steps.route.branch }}","reply":"{{ steps.reply.text ?? 'No reply needed' }}"}}}],"edges":[{"source":"start","target":"route","handle":null},{"source":"route","target":"reply","handle":"bug"},{"source":"route","target":"result","handle":"other"},{"source":"reply","target":"result","handle":null}]}`;
+{"name":"Triage feedback","description":"Classify feedback and draft a reply","nodes":[{"id":"start","type":"trigger","name":"Feedback received","config":{"kind":"webhook","sampleInput":{"text":"The app crashes on login"}}},{"id":"route","type":"ai_route","name":"Classify","config":{"text":"{{ input.text }}","branches":[{"name":"bug","description":"Something is broken"},{"name":"other","description":"Anything else"}]}},{"id":"reply","type":"llm","name":"Draft reply","config":{"prompt":"Write a short apology for this bug report: {{ input.text }}"}},{"id":"result","type":"output","name":"Result","config":{"value":{"category":"{{ steps.route.branch }}","reply":"{{ steps.reply.text ?? 'No reply needed' }}"}}}],"edges":[{"source":"start","target":"route","handle":null},{"source":"route","target":"reply","handle":"bug"},{"source":"route","target":"result","handle":"other"},{"source":"reply","target":"result","handle":null}]}${filesSection(files)}`;
 }
 
 /** Turns arbitrary text into a valid step id. */
@@ -226,7 +254,7 @@ export function canDryRun(graph: WorkflowGraph, withModel: boolean): boolean {
  * Executes a draft on its trigger's sample input when every step is side-effect free.
  * Returns the runtime error to send back to the model, or null if it ran (or was not safe to run).
  */
-export async function dryRun(graph: WorkflowGraph, registry: StepRegistry, opts: { ai?: AiProvider; model?: string } = {}): Promise<string | null> {
+export async function dryRun(graph: WorkflowGraph, registry: StepRegistry, opts: { ai?: AiProvider; model?: string; files?: Record<string, FrozenFile> } = {}): Promise<string | null> {
   if (!canDryRun(graph, !!opts.ai)) return null;
   const sample = graph.nodes.find((n) => n.type === "trigger")?.config.sampleInput ?? {};
   const skipped = new Set<string>();
@@ -241,7 +269,7 @@ export async function dryRun(graph: WorkflowGraph, registry: StepRegistry, opts:
     if (e.type === "step.completed") outputs.set(e.nodeId, (e.data?.output ?? null) as Json);
     if (e.type === "step.failed" && !e.data?.cancelled) failedStep = e.nodeId;
   };
-  const outcome = await new RunExecutor({ runId: "dry-run", graph, input: sample, registry, ai: opts.ai ?? new MockProvider(), model: opts.model, emit, stepTimeoutMs: 45_000 }).execute();
+  const outcome = await new RunExecutor({ runId: "dry-run", graph, input: sample, registry, ai: opts.ai ?? new MockProvider(), model: opts.model, emit, stepTimeoutMs: 45_000, files: opts.files }).execute();
   // A web page where data was expected is the most common wrong path; say so before anything else.
   for (const n of graph.nodes.filter((x) => x.type === "http")) {
     const out = outputs.get(n.id) as { body?: Json; headers?: Record<string, Json> } | undefined;
@@ -292,8 +320,14 @@ export async function dryRun(graph: WorkflowGraph, registry: StepRegistry, opts:
 }
 
 /** Runs the generate/repair loop. Throws only if the model cannot be reached at all. */
-export async function composeWorkflow(description: string, ai: AiProvider, registry: StepRegistry, opts: { model?: string; signal?: AbortSignal } = {}): Promise<ComposeResult> {
-  const system = composerSystemPrompt(registry);
+export async function composeWorkflow(
+  description: string,
+  ai: AiProvider,
+  registry: StepRegistry,
+  opts: { model?: string; signal?: AbortSignal; files?: ComposerFile[]; frozen?: Record<string, FrozenFile> } = {},
+): Promise<ComposeResult> {
+  const system = composerSystemPrompt(registry, opts.files ?? []);
+  const fileNames = opts.files?.length ? opts.files.map((f) => f.name) : null;
   const attempts: ComposeAttempt[] = [];
   let prompt = `Design a workflow for this request:\n${description}`;
   let best: { name: string; description: string; graph: WorkflowGraph; issues: Issue[]; problems: number } | undefined;
@@ -311,10 +345,11 @@ export async function composeWorkflow(description: string, ai: AiProvider, regis
       prompt = `Your previous answer was not valid JSON (${(err as Error).message}). Answer again with only the JSON for:\n${description}`;
       continue;
     }
-    const issues = validateGraph(draft.graph, registry);
+    if (fileNames) draft.graph.files = fileNames;
+    const issues = validateGraph(draft.graph, registry, undefined, opts.frozen ? new Set(Object.keys(opts.frozen)) : undefined);
     const errors = composerProblems(draft.graph, issues);
     if (!errors.length) {
-      const failure = await dryRun(draft.graph, registry, { ai, model: opts.model ?? ai.defaultModel });
+      const failure = await dryRun(draft.graph, registry, { ai, model: opts.model ?? ai.defaultModel, files: opts.frozen });
       if (failure) errors.push(failure);
     }
     attempts.push({ round, errors });

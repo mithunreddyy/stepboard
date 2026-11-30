@@ -3,13 +3,13 @@
  * talks to definitions through this interface, so adding a step type never touches the scheduler.
  */
 import type { AiProvider } from "../ai/provider.ts";
-import type { Issue, Json, JsonObject, StepNode } from "./types.ts";
+import type { FrozenFile, Issue, Json, JsonObject, StepNode } from "./types.ts";
 
 /** Describes one config field so the board can render a form without per-step UI code. */
 export interface ConfigField {
   key: string;
   label: string;
-  kind: "text" | "textarea" | "code" | "number" | "boolean" | "select" | "json" | "branches" | "workflow" | "workflows";
+  kind: "text" | "textarea" | "code" | "number" | "boolean" | "select" | "json" | "branches" | "workflow" | "workflows" | "workflowFile";
   help?: string;
   options?: string[];
   /** Hint that the field usually holds a `{{ }}` template. */
@@ -53,6 +53,8 @@ export interface StepContext {
   runChild(workflowId: string, input: Json): Promise<Json>;
   /** The workflow's memory (Remember and Only new items). */
   memory: StepMemory;
+  /** The workflow's linked files, as this run froze them. */
+  files: Record<string, FrozenFile>;
   /** Parks this branch until a human decides; frees the concurrency slot while waiting. */
   waitForApproval(message: string, details: Json): Promise<ApprovalDecision>;
 }
@@ -86,6 +88,8 @@ export interface StepDefinition {
   baseWeightMs: number;
   /** Extra static checks for this step type, shown on the board. */
   validate?(node: StepNode): Issue[];
+  /** Mixed into the cache key, for inputs that are not in the resolved config (a file's version). */
+  cacheExtra?(config: JsonObject, files: Record<string, FrozenFile>): Json;
   /** Executes the step with its already-resolved config. */
   run(config: JsonObject, ctx: StepContext): Promise<StepResult>;
 }

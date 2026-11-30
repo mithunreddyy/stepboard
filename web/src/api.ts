@@ -1,7 +1,7 @@
 /**
  * Typed API client and the live event subscription.
  */
-import type { Approval, CatalogStep, ComposeResult, Health, Insights, Json, RunDetail, RunEvent, Report, RunSummary, SecretSummary, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowMemory, WorkflowSummary } from "./types.ts";
+import type { Approval, CatalogStep, ComposeResult, FileDetail, FileSummary, Health, Insights, Json, JsonObject, RunDetail, RunEvent, Report, RunSummary, SecretSummary, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowMemory, WorkflowSummary } from "./types.ts";
 
 /** Error with the HTTP status, so callers can special-case 409 conflicts. */
 export class ApiError extends Error {
@@ -52,7 +52,21 @@ export const api = {
   putSecret: (name: string, value: string) => request<SecretSummary>("PUT", `/api/secrets/${encodeURIComponent(name)}`, { value }),
   deleteSecret: (name: string) => request<{ deleted: true }>("DELETE", `/api/secrets/${encodeURIComponent(name)}`),
   approvals: (status?: string) => request<Approval[]>("GET", `/api/approvals${status ? `?status=${status}` : ""}`),
-  compose: (description: string, model?: string) => request<ComposeResult>("POST", "/api/compose", { description, model, save: true }),
+  compose: (description: string, model?: string, files: string[] = []) => request<ComposeResult>("POST", "/api/compose", { description, model, save: true, files }),
+  files: async () => (await request<{ files: FileSummary[] }>("GET", "/api/files")).files,
+  file: (name: string) => request<FileDetail>("GET", `/api/files/${encodeURIComponent(name)}`),
+  /** Uploads raw bytes; `replace` must be set to overwrite a file of the same name. */
+  uploadFile: async (name: string, file: File, replace: boolean): Promise<FileSummary> => {
+    const res = await fetch(`/api/files/${encodeURIComponent(name)}?filename=${encodeURIComponent(file.name)}${replace ? "&replace=1" : ""}`, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: file });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) throw new ApiError(res.status, data.error ?? res.statusText);
+    return data as FileSummary;
+  },
+  saveFileText: (name: string, text: string) => request<FileSummary>("PUT", `/api/files/${encodeURIComponent(name)}/text`, { text }),
+  renameFile: (name: string, to: string) => request<FileSummary>("POST", `/api/files/${encodeURIComponent(name)}/rename`, { to }),
+  deleteFile: (name: string) => request<{ ok: true }>("DELETE", `/api/files/${encodeURIComponent(name)}`),
+  fileDownloadUrl: (name: string) => `/api/files/${encodeURIComponent(name)}/download`,
+  draftSchema: (description: string, file?: string, model?: string) => request<{ schema: JsonObject }>("POST", "/api/files/draft-schema", { description, file, model }),
   layout: (graph: WorkflowGraph) => request<WorkflowGraph>("POST", "/api/layout", { graph }),
   memory: (workflowId: string) => request<WorkflowMemory>("GET", `/api/workflows/${workflowId}/memory`),
   forgetMemory: (workflowId: string, key: string) => request<{ ok: true }>("DELETE", `/api/workflows/${workflowId}/memory/${encodeURIComponent(key)}`),

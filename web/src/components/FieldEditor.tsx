@@ -12,6 +12,8 @@ interface FieldProps {
   onChange: (value: Json) => void;
   workflows: WorkflowSummary[];
   currentWorkflowId: string;
+  /** Files the workflow links, for `workflowFile` fields. */
+  linkedFiles?: string[];
 }
 
 /** Shows JSON as editable text; commits on blur only when it parses, and flags errors inline. */
@@ -107,7 +109,7 @@ function TimeZoneList({ id }: { id: string }) {
 }
 
 /** Dispatches to the right editor for the field kind. */
-export function FieldEditor({ field, value, onChange, workflows, currentWorkflowId }: FieldProps) {
+export function FieldEditor({ field, value, onChange, workflows, currentWorkflowId, linkedFiles = [] }: FieldProps) {
   const id = `field-${field.key}`;
   let control: React.ReactNode;
   switch (field.kind) {
@@ -142,6 +144,22 @@ export function FieldEditor({ field, value, onChange, workflows, currentWorkflow
               </option>
             ))}
         </select>
+      );
+      break;
+    case "workflowFile":
+      control = linkedFiles.length ? (
+        <select id={id} className="input" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
+          <option value="">Choose a file…</option>
+          {[...new Set([...linkedFiles, ...(value ? [String(value)] : [])])].map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <p id={id} className="field-help">
+          Link a file in the trigger step first.
+        </p>
       );
       break;
     case "textarea":

@@ -23,7 +23,7 @@ import { MaxHeap } from "./heap.ts";
 import { containsSecret } from "./redact.ts";
 import type { ApprovalDecision, StepContext, StepDefinition, StepMemory, StepRegistry } from "./step-definition.ts";
 import { readsMemory, resolveDeep } from "./template.ts";
-import type { EngineEvent, Json, JsonObject, StepNode, StepStatus, WorkflowGraph } from "./types.ts";
+import type { EngineEvent, FrozenFile, Json, JsonObject, StepNode, StepStatus, WorkflowGraph } from "./types.ts";
 
 /** Inputs to one execution. Everything stateful is injected so the executor stays testable. */
 export interface ExecutorOptions {
@@ -42,6 +42,8 @@ export interface ExecutorOptions {
   memorySnapshot?: Record<string, Json>;
   /** Read/write access for Remember and Only new items; a throwaway store when absent. */
   memory?: StepMemory;
+  /** The workflow's linked files as this run froze them, readable as `{{ files.name.text }}`. */
+  files?: Record<string, FrozenFile>;
   /** When false, nothing is read from the cache (results are still written). */
   useCache?: boolean;
   /** Learned duration for a step; falls back to the type's base weight. */
@@ -156,10 +158,11 @@ export class RunExecutor {
   /** Runs the graph to completion and returns the outcome. Never throws. */
   async execute(): Promise<RunOutcome> {
     const { graph, registry, emit } = this.opts;
-    emit({ type: "run.started", data: { nodes: graph.nodes.length } });
+    const files = this.opts.files;
+    emit({ type: "run.started", data: { nodes: graph.nodes.length, ...(files ? { files: Object.values(files).map((f) => ({ name: f.name, hash: f.version })) } : {}) } });
     // A secret deleted since the last save must stop the run, not send an empty token.
     const secretNames = this.opts.secrets ? new Set(Object.keys(this.opts.secrets)) : undefined;
-    const errors = validateGraph(graph, registry, secretNames).filter((i) => i.level === "error");
+    const errors = validateGraph(graph, registry, secretNames, files ? new Set(Object.keys(files)) : undefined).filter((i) => i.level === "error");
     if (errors.length) return this.end({ status: "failed", output: null, error: errors.map((e) => e.message).join("; ") });
 
     this.index = indexGraph(graph);
@@ -248,13 +251,15 @@ export class RunExecutor {
     if (seeded) return { result: seeded, meta: { seeded: true } };
 
     const secrets = this.opts.secrets ?? {};
-    const scope = { input: this.opts.input, steps: this.outputs, secrets, memory: this.opts.memorySnapshot ?? {} };
+    const files = this.opts.files ?? {};
+    const fileScope = Object.fromEntries(Object.values(files).map((f) => [f.name, { text: f.text, data: f.data, name: f.name, type: f.type, hash: f.version }]));
+    const scope = { input: this.opts.input, steps: this.outputs, secrets, memory: this.opts.memorySnapshot ?? {}, files: fileScope };
     const config = resolveDeep(node.config, scope, def.rawKeys) as JsonObject;
     // Filled before hashing, so cached AI answers are never shared across models.
     if (def.usesModel && !config.model && this.opts.model) config.model = this.opts.model;
 
     const cacheable = !!this.opts.cache && def.cacheable(node) && node.cache !== false && !readsMemory(node.config, def.rawKeys);
-    const key = cacheable ? cacheKey(node.type, config) : "";
+    const key = cacheable ? cacheKey(node.type, def.cacheExtra ? { ...config, $extra: def.cacheExtra(config, files) } : config) : "";
     if (cacheable && this.opts.useCache !== false) {
       const hit = this.opts.cache!.get(key);
       if (hit) return { result: hit, meta: { cached: true, cacheKey: key.slice(0, 12) } };
@@ -299,6 +304,7 @@ export class RunExecutor {
       signal: local.signal,
       ai: this.opts.ai,
       memory: this.memory,
+      files: this.opts.files ?? {},
       log: (message) => this.opts.emit({ type: "step.log", nodeId: node.id, data: { message } }),
       runChild: (workflowId, input) => {
         if (!this.opts.runChild) throw new Error("Child runs are not available here");

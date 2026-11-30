@@ -35,6 +35,26 @@ interface Route {
   regex: RegExp;
   keys: string[];
   handler: Handler;
+  opts: RouteOptions;
+}
+
+/** Per-route options. With `rawBody`, the body is a Buffer of at most that many bytes. */
+export interface RouteOptions {
+  rawBody?: number;
+  /** Message for a raw body over the limit. */
+  tooLarge?: string;
+}
+
+/** Reads a raw body, refusing more than `max` bytes. */
+async function readRaw(req: IncomingMessage, max: number, tooLarge: string): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > max) throw new HttpError(413, tooLarge);
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
 }
 
 /** Largest accepted request body. */
@@ -74,13 +94,13 @@ export class Router {
   private routes: Route[] = [];
 
   /** Adds a route. Pattern segments starting with ':' capture parameters. */
-  on(method: string, pattern: string, handler: Handler): this {
+  on(method: string, pattern: string, handler: Handler, opts: RouteOptions = {}): this {
     const keys: string[] = [];
     const source = pattern.replace(/\/:([A-Za-z_]+)/g, (_m, k: string) => {
       keys.push(k);
       return "/([^/]+)";
     });
-    this.routes.push({ method, regex: new RegExp(`^${source}/?$`), keys, handler });
+    this.routes.push({ method, regex: new RegExp(`^${source}/?$`), keys, handler, opts });
     return this;
   }
 
@@ -98,7 +118,7 @@ export class Router {
       const params: Record<string, string> = {};
       route.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1]!)));
       try {
-        const body = method === "GET" || method === "HEAD" ? undefined : await readBody(raw);
+        const body = method === "GET" || method === "HEAD" ? undefined : route.opts.rawBody ? await readRaw(raw, route.opts.rawBody, route.opts.tooLarge ?? "Request body too large") : await readBody(raw);
         const result = await route.handler({ method, path: url.pathname, params, query: url.searchParams, headers: raw.headers, body, raw, res });
         if (result !== undefined && !res.headersSent) sendJson(res, 200, result);
       } catch (err) {

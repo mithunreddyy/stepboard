@@ -63,5 +63,5 @@ export function autoLayout(graph: WorkflowGraph): WorkflowGraph {
     const row = col.indexOf(n.id);
     return { ...n, position: { x: 80 + c * COL_W, y: 240 + (row - (col.length - 1) / 2) * ROW_H } };
   });
-  return { nodes, edges: graph.edges };
+  return { ...graph, nodes };
 }

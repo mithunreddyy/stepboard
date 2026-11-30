@@ -18,15 +18,23 @@
  *   POST   /api/runs/:id/fork                  smart fork {nodeId, input?, useCache?, model?} (model defaults to the source run's)
  *   POST   /api/runs/:id/approvals/:nodeId     decide {decision, comment?}
  *   GET    /api/approvals?status=pending       inbox
- *   POST   /api/compose                        AI Composer {description, model?, save?}
+ *   POST   /api/compose                        AI Composer {description, model?, save?, files?}
  *   POST   /api/layout                         auto-layout {graph}
  *   DELETE /api/cache                          clear memo cache
  *   GET    /api/events?runId=&after=           server-sent events (journal replay + live)
+ *   GET    /api/files                          Files library, with the workflows using each file
+ *   GET    /api/files/:name                    one file: metadata, text, parsed preview
+ *   PUT    /api/files/:name?filename=&replace=1  upload or replace (raw bytes, up to 10 MB)
+ *   PUT    /api/files/:name/text               save hand-edited text {text}
+ *   POST   /api/files/:name/rename             rename {to}; updates workflows that use it
+ *   DELETE /api/files/:name                    delete
+ *   GET    /api/files/:name/download           original bytes
+ *   POST   /api/files/draft-schema             propose Read file fields {description, file?, model?}
  *   POST   /hooks/:workflowId[?wait=1]         webhook trigger
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import { composeWorkflow } from "../ai/composer.ts";
+import { composeWorkflow, filePreview } from "../ai/composer.ts";
 import type { AiProvider } from "../ai/provider.ts";
 import { validateGraph } from "../engine/graph.ts";
 import { autoLayout } from "../engine/layout.ts";
@@ -40,6 +48,8 @@ import { toMarkdown } from "../report/markdown.ts";
 import { buildReport, firstTable } from "../report/model.ts";
 import { compilePdf } from "../report/pdf.ts";
 import type { RunManager } from "../runs/run-manager.ts";
+import { DRAFT_SAMPLE_CHARS, draftSchema } from "../files/draft.ts";
+import { MAX_FILE_BYTES, type FileRepo } from "../files/repo.ts";
 import { describeCatalog } from "../steps/registry.ts";
 import { HttpError, Router, type Request } from "./router.ts";
 
@@ -61,6 +71,7 @@ export interface ApiDeps {
   triggerState?: TriggerStateRepo;
   /** Path of a TeX engine for report PDFs, or null when none is installed. */
   pdfEngine?: string | null;
+  files?: FileRepo;
 }
 
 /** Narrows an unknown body to an object (or throws 400). */
@@ -74,6 +85,7 @@ function obj(body: unknown): Record<string, unknown> {
 function asGraph(v: unknown): WorkflowGraph {
   const g = v as WorkflowGraph;
   if (!g || !Array.isArray(g.nodes) || !Array.isArray(g.edges)) throw new HttpError(400, "graph must have nodes[] and edges[]");
+  if (g.files !== undefined && (!Array.isArray(g.files) || !g.files.every((f) => typeof f === "string"))) throw new HttpError(400, "graph.files must be a list of file names");
   return g;
 }
 
@@ -97,7 +109,7 @@ function sse(res: ServerResponse, event: string, data: unknown): void {
 export function createApi(d: ApiDeps): Router {
   const r = new Router();
   /** Validates a graph, including that every `secrets.x` it reads exists. */
-  const check = (graph: WorkflowGraph) => validateGraph(graph, d.registry, d.secrets ? new Set(d.secrets.list().map((s) => s.name)) : undefined);
+  const check = (graph: WorkflowGraph) => validateGraph(graph, d.registry, d.secrets ? new Set(d.secrets.list().map((s) => s.name)) : undefined, d.files ? new Set(d.files.list().map((f) => f.name)) : undefined);
   /** Re-syncs trigger sources after a workflow is created, edited or deleted; passes the value through. */
   const changed = <T,>(value: T): T => {
     d.triggers?.sync();
@@ -187,6 +199,7 @@ export function createApi(d: ApiDeps): Router {
     d.triggerState?.delete(req.params.id!);
     d.memory?.delete(req.params.id!);
     d.seen?.clear(req.params.id!);
+    d.files?.gc();
     changed(null);
     return { ok: true };
   });
@@ -259,7 +272,11 @@ export function createApi(d: ApiDeps): Router {
     // model when it is installed (one-prompt test, n=4 each: 9B 4 of 4 correct, 4B 2 of 4).
     let model = typeof b.model === "string" && b.model ? b.model : undefined;
     if (!model && d.composerModel && (await d.ai.listModels()).includes(d.composerModel)) model = d.composerModel;
-    const result = await composeWorkflow(description, d.ai, d.registry, { model, signal: AbortSignal.timeout(300_000) });
+    const names = Array.isArray(b.files) ? b.files.filter((f): f is string => typeof f === "string") : [];
+    for (const name of names) fileOr404(name, 400);
+    const frozen = names.length ? files().current(names) : undefined;
+    const composerFiles = frozen ? Object.values(frozen).map((f) => ({ name: f.name, type: f.type, preview: filePreview(f.type, f.text) })) : undefined;
+    const result = await composeWorkflow(description, d.ai, d.registry, { model, signal: AbortSignal.timeout(300_000), files: composerFiles, frozen });
     if (b.save) {
       const wf = changed(d.workflows.create({ name: result.name, description: result.description, graph: result.graph }));
       return { ...result, workflow: wf };
@@ -268,6 +285,75 @@ export function createApi(d: ApiDeps): Router {
   });
 
   r.on("POST", "/api/layout", (req) => autoLayout(asGraph(obj(req.body).graph)));
+
+  const files = (): FileRepo => {
+    if (!d.files) throw new HttpError(404, "Files are not available");
+    return d.files;
+  };
+  const fileOr404 = (name: string, status = 404) => {
+    const meta = files().get(name);
+    if (!meta) throw new HttpError(status, `File '${name}' is not in the library`);
+    return meta;
+  };
+  const usedBy = (name: string) => d.workflows.list().filter((w) => w.graph.files?.includes(name)).map((w) => ({ id: w.id, name: w.name }));
+  r.on("GET", "/api/files", () => ({ files: files().list().map((f) => ({ ...f, usedBy: usedBy(f.name) })) }));
+  r.on("GET", "/api/files/:name", (req) => {
+    const meta = fileOr404(req.params.name!);
+    const { text, data } = files().text(meta.name)!;
+    return { ...meta, usedBy: usedBy(meta.name), text, preview: Array.isArray(data) && meta.type === "csv" ? data.slice(0, 20) : data };
+  });
+  r.on(
+    "PUT",
+    "/api/files/:name",
+    (req) => {
+      const filename = req.query.get("filename") ?? "";
+      if (!filename) throw new HttpError(400, "Add ?filename= with the original file name");
+      const meta = files().put(req.params.name!, filename, new Uint8Array(req.body as Buffer), { replace: req.query.get("replace") === "1" });
+      changed(null);
+      return meta;
+    },
+    { rawBody: MAX_FILE_BYTES, tooLarge: "File is larger than 10 MB" },
+  );
+  r.on("PUT", "/api/files/:name/text", (req) => {
+    const text = obj(req.body).text;
+    if (typeof text !== "string") throw new HttpError(400, "text must be a string");
+    return files().saveText(fileOr404(req.params.name!).name, text);
+  });
+  r.on("POST", "/api/files/:name/rename", (req) => {
+    const from = req.params.name!;
+    const to = String(obj(req.body).to ?? "");
+    files().rename(from, to);
+    for (const w of d.workflows.list()) {
+      if (!w.graph.files?.includes(from)) continue;
+      // The Read file step's File is a choice, not a template, so it follows the rename too.
+      const nodes = w.graph.nodes.map((n) => (n.type === "read_file" && n.config.file === from ? { ...n, config: { ...n.config, file: to } } : n));
+      changed(d.workflows.update(w.id, { graph: { ...w.graph, nodes, files: w.graph.files.map((f) => (f === from ? to : f)) } }));
+    }
+    return fileOr404(to);
+  });
+  r.on("DELETE", "/api/files/:name", (req) => {
+    if (!files().delete(req.params.name!)) throw new HttpError(404, `File '${req.params.name}' is not in the library`);
+    return { ok: true };
+  });
+  r.on("POST", "/api/files/draft-schema", async (req) => {
+    const b = obj(req.body);
+    const description = String(b.description ?? "").trim();
+    if (!description) throw new HttpError(400, "Describe what to get out of the file first");
+    const sample = typeof b.file === "string" && b.file ? files().text(fileOr404(b.file).name)!.text.slice(0, DRAFT_SAMPLE_CHARS) : undefined;
+    try {
+      return { schema: await draftSchema(d.ai, description, { sample, model: typeof b.model === "string" && b.model ? b.model : undefined }) };
+    } catch (err) {
+      throw new HttpError(422, (err as Error).message);
+    }
+  });
+  r.on("GET", "/api/files/:name/download", (req) => {
+    const meta = fileOr404(req.params.name!);
+    const bytes = files().bytes(meta.name);
+    if (!bytes) throw new HttpError(404, "The original file is missing");
+    req.res.writeHead(200, { "content-type": "application/octet-stream", "content-length": bytes.length, "content-disposition": `attachment; filename="${meta.originalName.replace(/["\\\r\n]/g, "_")}"`, "cache-control": "no-store" });
+    req.res.end(bytes);
+    return undefined;
+  });
 
   // Secret values go in and never come back out; responses carry names and times only.
   r.on("GET", "/api/secrets", () => d.secrets?.list() ?? []);

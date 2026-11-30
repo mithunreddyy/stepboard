@@ -52,6 +52,8 @@ export interface Report {
   status: string;
   finished: boolean;
   meta: [string, string][];
+  /** Files the run read, with their version hashes. */
+  files: { name: string; hash: string }[];
   result: Section[];
   input: Section[];
   steps: StepRow[];
@@ -170,7 +172,11 @@ export function buildReport(run: ReportRun, events: RunEvent[], workflowName: st
   if (run.finishedAt) meta.push(["Finished", stamp(run.finishedAt)], ["Duration", formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt))]);
   meta.push(["AI model", run.model ?? "server default"]);
   if (run.forkedFrom) meta.push(["Re-run of", `${run.forkedFrom.runId}, from step ${run.forkedFrom.nodeId}`]);
+  const read = events.find((e) => e.type === "run.started")?.data?.files;
+  const files = Array.isArray(read) ? read.flatMap((f) => (f && typeof f === "object" && !Array.isArray(f) && typeof f.name === "string" && typeof f.hash === "string" ? [{ name: f.name, hash: f.hash }] : [])) : [];
+  if (files.length) meta.push(["Files", files.map((f) => `${f.name} (${f.hash.slice(0, 12)})`).join(", ")]);
   return {
+    files,
     title: workflowName,
     workflowId: run.workflowId,
     runId: run.id,

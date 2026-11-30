@@ -87,6 +87,12 @@ const MIGRATIONS: string[] = [
   CREATE TABLE seen_items (workflow_id TEXT NOT NULL, step_id TEXT NOT NULL, identity TEXT NOT NULL, seen_at TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (workflow_id, step_id, identity));
   CREATE INDEX seen_items_newest ON seen_items (workflow_id, step_id, seq DESC);
   `,
+  // 5: the Files library, file texts by version, and the versions each run froze.
+  `
+  CREATE TABLE files (name TEXT PRIMARY KEY, type TEXT NOT NULL, original_name TEXT NOT NULL, size INTEGER NOT NULL, bytes_hash TEXT NOT NULL, version TEXT NOT NULL, edited INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE file_texts (version TEXT NOT NULL, type TEXT NOT NULL, text TEXT NOT NULL, data TEXT, PRIMARY KEY (version, type));
+  CREATE TABLE run_files (run_id TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL, type TEXT NOT NULL, PRIMARY KEY (run_id, name));
+  `,
 ];
 
 /** Opens (creating if needed) the database file and brings the schema up to date. */

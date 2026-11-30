@@ -6,6 +6,7 @@ import type { CatalogStep, Issue, Json, JsonObject, StepNode, TriggerStatus, Wor
 import { FieldEditor } from "./FieldEditor.tsx";
 import { MemoryPanel } from "./MemoryPanel.tsx";
 import { TriggerPanel } from "./TriggerStatus.tsx";
+import { ReadFileExtras, WorkflowFilesPanel } from "./WorkflowFiles.tsx";
 
 /** Props for the inspector. */
 interface Props {
@@ -17,6 +18,9 @@ interface Props {
   onChange: (next: StepNode) => void;
   onDelete: () => void;
   triggerStatus: TriggerStatus | null;
+  /** Library files the workflow links (graph.files). */
+  linkedFiles: string[];
+  onLinkedFiles: (next: string[]) => void;
 }
 
 /** Step types whose cache behaviour is controlled by their own `cache` config field. */
@@ -25,7 +29,7 @@ const CONFIG_CACHED = new Set(["llm", "ai_route", "http"]);
 const PURE = new Set(["transform", "code", "condition", "output"]);
 
 /** Edits one step. Every change is applied immediately; the board autosaves. */
-export function StepInspector({ step, def, issues, workflows, workflowId, onChange, onDelete, triggerStatus }: Props) {
+export function StepInspector({ step, def, issues, workflows, workflowId, onChange, onDelete, triggerStatus, linkedFiles, onLinkedFiles }: Props) {
   const mine = issues.filter((i) => i.nodeId === step.id);
   /** Updates one config key. */
   const setConfig = (key: string, value: Json) => onChange({ ...step, config: { ...step.config, [key]: value } as JsonObject });
@@ -55,8 +59,10 @@ export function StepInspector({ step, def, issues, workflows, workflowId, onChan
       )}
 
       {def?.fields.filter((f) => !f.when || Object.entries(f.when).every(([k, vals]) => vals.includes(String(step.config[k] ?? def.defaults[k] ?? "")))).map((f) => (
-        <FieldEditor key={f.key} field={f} value={step.config[f.key] ?? f.fallback} onChange={(v) => setConfig(f.key, v)} workflows={workflows} currentWorkflowId={workflowId} />
+        <FieldEditor key={f.key} field={f} value={step.config[f.key] ?? f.fallback} onChange={(v) => setConfig(f.key, v)} workflows={workflows} currentWorkflowId={workflowId} linkedFiles={linkedFiles} />
       ))}
+      {step.type === "read_file" && <ReadFileExtras step={step} onSchema={(s) => setConfig("schema", s)} />}
+      {step.type === "trigger" && <WorkflowFilesPanel linked={linkedFiles} onChange={onLinkedFiles} />}
 
       {(step.type === "remember" || step.type === "only_new") && <MemoryPanel workflowId={workflowId} stepId={step.id} stepType={step.type} />}
 

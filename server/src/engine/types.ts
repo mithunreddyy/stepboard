@@ -39,10 +39,21 @@ export interface Edge {
   sourceHandle?: string | null;
 }
 
+/** A Files library entry as one run reads it; `version` is the SHA-256 of `text`. */
+export interface FrozenFile {
+  name: string;
+  type: "pdf" | "text" | "markdown" | "csv" | "json";
+  version: string;
+  text: string;
+  data: Json | null;
+}
+
 /** The executable part of a workflow. */
 export interface WorkflowGraph {
   nodes: StepNode[];
   edges: Edge[];
+  /** Names of Files library entries this workflow reads. */
+  files?: string[];
 }
 
 /** A stored workflow. `version` increments on every save; runs pin the graph they started with. */

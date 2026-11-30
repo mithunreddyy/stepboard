@@ -9,7 +9,7 @@ import type { Json, JsonObject, RunEvent, RunStatus, Workflow, WorkflowGraph, Is
 export interface CatalogField {
   key: string;
   label: string;
-  kind: "text" | "textarea" | "code" | "number" | "boolean" | "select" | "json" | "branches" | "workflow" | "workflows";
+  kind: "text" | "textarea" | "code" | "number" | "boolean" | "select" | "json" | "branches" | "workflow" | "workflows" | "workflowFile";
   help?: string;
   options?: string[];
   template?: boolean;
@@ -128,6 +128,27 @@ export interface TriggerStatus {
   lastFiredAt: string | null;
   lastError: string | null;
   detail: JsonObject;
+}
+
+/** A Files library entry as GET /api/files lists it. */
+export interface FileSummary {
+  name: string;
+  type: "pdf" | "text" | "markdown" | "csv" | "json";
+  originalName: string;
+  size: number;
+  /** SHA-256 of the text steps read. */
+  version: string;
+  /** True when the text was corrected by hand. */
+  edited: boolean;
+  createdAt: string;
+  updatedAt: string;
+  usedBy: { id: string; name: string }[];
+}
+
+/** GET /api/files/:name: the text, and the first rows (CSV) or value (JSON). */
+export interface FileDetail extends FileSummary {
+  text: string;
+  preview: Json | null;
 }
 
 /** What a workflow remembers between runs (Remember values and Only new items counts). */

@@ -58,6 +58,7 @@ test("escapeLatex handles every special character, backslash first", () => {
 /** A report exercising every block kind. */
 function sample(): Report {
   return {
+    files: [],
     title: "Hello & goodbye",
     workflowId: "wf_x",
     runId: "run_1",

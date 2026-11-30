@@ -4,6 +4,7 @@
  */
 import { useState } from "react";
 import { api } from "../api.ts";
+import { useFileLibrary } from "./WorkflowFiles.tsx";
 import type { ComposeResult, Health } from "../types.ts";
 import { Dialog } from "./Dialog.tsx";
 
@@ -28,13 +29,15 @@ export function ComposerDialog({ open, health, onClose, onCreated }: Props) {
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
+  const library = useFileLibrary(open);
 
   /** Sends the description to the server and opens the result. */
   const compose = async () => {
     setBusy(true);
     setError(null);
     try {
-      const result = await api.compose(text, model || undefined);
+      const result = await api.compose(text, model || undefined, picked);
       if (!result.workflow) throw new Error("The server did not save the workflow");
       onCreated(result.workflow.id, result);
       setText("");
@@ -75,6 +78,20 @@ export function ComposerDialog({ open, health, onClose, onCreated }: Props) {
         </label>
         <textarea id="compose-text" className="input" rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder="When…, then…" disabled={busy} />
       </div>
+      {library.files && library.files.length > 0 && (
+        <fieldset className="workflow-checks">
+          <legend className="field-label">Files to use</legend>
+          {library.files.map((f) => (
+            <label key={f.name} className="check">
+              <input type="checkbox" checked={picked.includes(f.name)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, f.name] : p.filter((x) => x !== f.name)))} disabled={busy} />
+              <span>
+                <code>{f.name}</code> <span className="muted">{f.type.toUpperCase()}</span>
+              </span>
+            </label>
+          ))}
+          <p className="field-help">The model sees the start of each checked file, and the workflow is linked to them.</p>
+        </fieldset>
+      )}
       <div className="ideas">
         {IDEAS.map((idea) => (
           <button key={idea} className="idea" onClick={() => setText(idea)} disabled={busy}>
