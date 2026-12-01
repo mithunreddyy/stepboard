@@ -31,7 +31,7 @@ export function SpendView({ openMenu }: { openMenu: () => void }) {
         <Button variant="ghost" className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
           Workflows
         </Button>
-        <h1 className="display-heading">Time and tokens</h1>
+        <h1 className="page-title">Time and tokens</h1>
       </header>
       <div className="approvals-body">
         {error ? (

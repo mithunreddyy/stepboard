@@ -10,6 +10,7 @@
     "dev": "node scripts/dev.mjs",
     "start": "npm --prefix web run build && node server/src/index.ts",
     "test": "npm --prefix server test",
+    "test:e2e": "npm --prefix web run test:e2e",
     "typecheck": "npm --prefix server run typecheck && npm --prefix web run typecheck",
     "setup": "npm --prefix server install && npm --prefix web install"
   }
