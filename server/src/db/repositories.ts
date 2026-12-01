@@ -405,6 +405,31 @@ export class SecretRepo {
   }
 }
 
+/** What the board saved about the AI provider. The key never leaves the server again. */
+export interface AiSettings {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+/** Settings changed from the board. */
+export class SettingsRepo {
+  private db: DatabaseSync;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  ai(): AiSettings | null {
+    const r = this.db.prepare("SELECT value FROM settings WHERE key = 'ai'").get() as { value: string } | undefined;
+    return r ? parse<AiSettings | null>(r.value, null) : null;
+  }
+
+  setAi(value: AiSettings | null): void {
+    if (value) this.db.prepare("INSERT INTO settings (key, value) VALUES ('ai', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(value));
+    else this.db.prepare("DELETE FROM settings WHERE key = 'ai'").run();
+  }
+}
+
 /** Cursors that let a trigger survive restarts without refiring or missing events. */
 export class TriggerStateRepo {
   private db: DatabaseSync;

@@ -1,8 +1,6 @@
-/**
- * Modal built on the native <dialog> element: focus trapping, Escape to close and the
- * backdrop come from the browser instead of hand-rolled code.
- */
-import { useEffect, useId, useRef, type ReactNode } from "react";
+/** The board's modal: a titled shadcn dialog with an optional footer. Focus and Escape come from it. */
+import type { ReactNode } from "react";
+import { Dialog as Root, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 /** Props for the dialog. */
 interface Props {
@@ -16,33 +14,16 @@ interface Props {
 
 /** Shows `children` in a modal while `open` is true. */
 export function Dialog({ open, title, onClose, children, footer, wide }: Props) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  // Keep the element's modal state in sync with the prop.
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open) el.showModal();
-    if (!open && el.open) el.close();
-  }, [open]);
   return (
-    <dialog
-      ref={ref}
-      className={`dialog ${wide ? "dialog-wide" : ""}`}
-      aria-labelledby={titleId}
-      onClose={onClose}
-      onClick={(e) => {
-        if (e.target === ref.current) onClose(); // click on the backdrop
-      }}
-    >
-      <div className="dialog-head">
-        <h2 id={titleId}>{title}</h2>
-        <button className="icon-btn" aria-label="Close" onClick={onClose}>
-          ×
-        </button>
-      </div>
-      <div className="dialog-body">{children}</div>
-      {footer && <div className="dialog-foot">{footer}</div>}
-    </dialog>
+    <Root open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className={`flex max-h-[calc(100dvh-2rem)] flex-col gap-0 p-0 ${wide ? "sm:max-w-2xl" : "sm:max-w-md"}`}>
+        <DialogHeader className="border-b px-4 py-3 pr-14 text-left">
+          <DialogTitle className="text-lg">{title}</DialogTitle>
+          <DialogDescription className="sr-only">{title}</DialogDescription>
+        </DialogHeader>
+        <div className="grid min-h-0 gap-3 overflow-y-auto px-4 py-3">{children}</div>
+        {footer && <DialogFooter className="border-t px-4 py-3">{footer}</DialogFooter>}
+      </DialogContent>
+    </Root>
   );
 }

@@ -2,6 +2,8 @@
  * How a workflow starts, said in one sentence, plus the trigger's status and (for webhooks) the
  * secret URL controls. Times are formatted here so they show in the viewer's time zone.
  */
+import { confirm } from "./Confirm.tsx";
+import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import type { JsonObject, TriggerStatus } from "../types.ts";
@@ -83,7 +85,7 @@ function HookSecret({ workflowId }: { workflowId: string }) {
 
   /** Creates or rotates; a rotated URL stops the old one working at once. */
   const make = async () => {
-    if (exists && !window.confirm("Rotate the secret URL? The current one stops working right away.")) return;
+    if (exists && !(await confirm("The current secret URL stops working right away.", "Rotate URL"))) return;
     try {
       const { url } = await api.createHookSecret(workflowId);
       setRevealed(`${window.location.origin}${url}`);
@@ -95,7 +97,7 @@ function HookSecret({ workflowId }: { workflowId: string }) {
   };
 
   const remove = async () => {
-    if (!window.confirm("Remove the secret URL? Anything that calls it will be refused.")) return;
+    if (!(await confirm("Anything that calls the secret URL will be refused.", "Remove URL"))) return;
     try {
       await api.deleteHookSecret(workflowId);
       setExists(false);
@@ -122,9 +124,9 @@ function HookSecret({ workflowId }: { workflowId: string }) {
       {revealed && (
         <div className="secret-url">
           <code>{revealed}</code>
-          <button className="btn" onClick={() => void copy()}>
+          <Button variant="outline" className="btn" onClick={() => void copy()}>
             Copy
-          </button>
+          </Button>
         </div>
       )}
       {exists === null ? (
@@ -133,13 +135,13 @@ function HookSecret({ workflowId }: { workflowId: string }) {
         </p>
       ) : (
         <div className="row">
-          <button className="btn" onClick={() => void make()}>
+          <Button variant="outline" className="btn" onClick={() => void make()}>
             {exists ? "Rotate secret URL" : "Create secret URL"}
-          </button>
+          </Button>
           {exists && (
-            <button className="btn btn-quiet danger-text" onClick={() => void remove()}>
+            <Button variant="ghost" className="btn btn-quiet danger-text" onClick={() => void remove()}>
               Remove
-            </button>
+            </Button>
           )}
         </div>
       )}

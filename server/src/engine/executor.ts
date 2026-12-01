@@ -20,6 +20,7 @@ import { lanedProvider } from "../ai/laned.ts";
 import type { AiProvider } from "../ai/provider.ts";
 import type { ModelLane } from "./lane.ts";
 import { cacheKey, type CachedResult, type StepCache } from "./cache.ts";
+import type { StepError } from "./step-error.ts";
 import { indexGraph, liveWeight, upwardRanks, validateGraph, type GraphIndex } from "./graph.ts";
 import { MaxHeap } from "./heap.ts";
 import { containsSecret } from "./redact.ts";
@@ -274,7 +275,7 @@ export class RunExecutor {
       if (hit) return { result: hit, meta: { cached: true, cacheKey: key.slice(0, 12) } };
     }
 
-    const maxAttempts = def.retryable ? 1 + Math.min(5, Math.max(0, node.retry?.attempts ?? 0)) : 1;
+    const configured = node.retry?.attempts;
     for (let attempt = 1; ; attempt++) {
       emit({ type: "step.started", nodeId: node.id, data: { attempt, config: def.rawKeys?.length ? null : config } });
       try {
@@ -284,8 +285,11 @@ export class RunExecutor {
         return { result, meta: { attempt, cacheKey: cacheable ? key.slice(0, 12) : null } };
       } catch (err) {
         if (this.abort.signal.aborted) throw new CancelledError();
-        if (attempt >= maxAttempts) throw err;
-        const delayMs = backoffDelay(node.retry?.backoffMs ?? 1000, attempt);
+        const { transient, permanent, retryAfterMs } = err as Partial<StepError>;
+        // A step with no retry setting still rides out temporary failures twice.
+        const retries = !def.retryable || permanent ? 0 : configured !== undefined ? Math.min(5, Math.max(0, configured)) : transient ? 2 : 0;
+        if (attempt > retries) throw err;
+        const delayMs = Math.max(backoffDelay(node.retry?.backoffMs ?? 1000, attempt), retryAfterMs ?? 0);
         emit({ type: "step.retry", nodeId: node.id, data: { attempt, delayMs, error: (err as Error).message } });
         await sleep(delayMs, this.abort.signal);
       }

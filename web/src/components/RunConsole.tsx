@@ -8,6 +8,11 @@
  * - Overview: each step's outcome, and the selected step's inputs, output and log with
  *   "Re-run from this step".
  */
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Slider } from "@/components/ui/slider";
 import { useMemo, useState } from "react";
 import { formatMs, timeAgo, type StepView } from "../lib/run-state.ts";
 import type { Json, RunDetail, RunEvent, RunSummary, StepNode } from "../types.ts";
@@ -122,18 +127,16 @@ export function RunConsole(p: Props) {
         {showList ? (
           <h2 className="console-title">Runs{runs.length ? <span className="muted"> {runs.length}</span> : null}</h2>
         ) : (
-          <div className="seg" role="tablist" aria-label="Run views">
-            <button role="tab" aria-selected={view === "timeline"} className={`seg-btn ${view === "timeline" ? "is-active" : ""}`} onClick={() => setView("timeline")}>
-              Timeline
-            </button>
-            <button role="tab" aria-selected={view === "overview"} className={`seg-btn ${view === "overview" ? "is-active" : ""}`} onClick={() => setView("overview")}>
-              Overview
-            </button>
-          </div>
+          <Tabs value={view} onValueChange={(v) => setView(v as "timeline" | "overview")}>
+            <TabsList aria-label="Run views">
+              <TabsTrigger value="timeline">Timeline</TabsTrigger>
+              <TabsTrigger value="overview">Overview</TabsTrigger>
+            </TabsList>
+          </Tabs>
         )}
         {run && !showList && (
           <div className="console-run">
-            <span className={`pill pill-${run.status}`}>{RUN_STATUS_TEXT[run.status]}</span>
+            <Badge variant="ghost" className={`pill pill-${run.status}`}>{RUN_STATUS_TEXT[run.status]}</Badge>
             <span className="muted console-origin">
               {origin(run)}, {timeAgo(run.startedAt)}
               {run.finishedAt ? `, took ${formatMs(new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime())}` : ""}
@@ -143,33 +146,33 @@ export function RunConsole(p: Props) {
         {run && !showList && maxSeq > 1 && (
           <div className="console-scrub">
             <label htmlFor="scrub">Replay</label>
-            <input id="scrub" type="range" min={1} max={maxSeq} value={p.scrub ?? maxSeq} onChange={(e) => p.onScrub(Number(e.target.value) >= maxSeq ? null : Number(e.target.value))} />
+            <Slider id="scrub" className="w-28" aria-label="Replay" min={1} max={maxSeq} value={[p.scrub ?? maxSeq]} onValueChange={([v]) => p.onScrub(v! >= maxSeq ? null : v!)} />
             <span className="scrub-pos">{p.scrub === null ? (live ? "Live" : "End") : `${p.scrub} of ${maxSeq}`}</span>
           </div>
         )}
         <div className="console-actions">
           {run && (
-            <button className={`icon-btn ${historyOpen ? "is-on" : ""}`} aria-label={historyOpen ? "Back to this run" : "All runs"} aria-pressed={historyOpen} title={historyOpen ? "Back to this run" : "All runs"} onClick={() => setHistoryOpen((v) => !v)}>
+            <Button variant="ghost" size="icon" className={`icon-btn ${historyOpen ? "is-on" : ""}`} aria-label={historyOpen ? "Back to this run" : "All runs"} aria-pressed={historyOpen} title={historyOpen ? "Back to this run" : "All runs"} onClick={() => setHistoryOpen((v) => !v)}>
               <HistoryIcon />
-            </button>
+            </Button>
           )}
           {run && !showList && (live ? (
-            <button className="btn btn-cancel" onClick={p.onCancel}>
+            <Button variant="outline" className="btn btn-cancel" onClick={p.onCancel}>
               Cancel run
-            </button>
+            </Button>
           ) : (
-            <a className="btn btn-quiet" href={`#/runs/${run.id}/report`}>
+            <Button asChild variant="ghost"><a href={`#/runs/${run.id}/report`}>
               Report
-            </a>
+            </a></Button>
           ))}
           {run && !showList && (
-            <button className="btn btn-quiet" onClick={() => p.onSelectRun(null)}>
+            <Button variant="ghost" className="btn btn-quiet" onClick={() => p.onSelectRun(null)}>
               Hide run
-            </button>
+            </Button>
           )}
-          <button className="icon-btn" aria-label="Close console" title="Close console" onClick={p.onClose}>
+          <Button variant="ghost" size="icon" className="icon-btn" aria-label="Close console" title="Close console" onClick={p.onClose}>
             <ChevronDownIcon />
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -200,11 +203,11 @@ function RunList({ runs, current, onPick }: { runs: RunSummary[]; current: strin
     <ul className="run-list">
       {runs.map((r) => (
         <li key={r.id}>
-          <button className={`run-row ${r.id === current ? "is-current" : ""}`} onClick={() => onPick(r.id)}>
-            <span className={`pill pill-${r.status}`}>{RUN_STATUS_TEXT[r.status]}</span>
+          <Button variant="plain" className={`run-row ${r.id === current ? "is-current" : ""}`} onClick={() => onPick(r.id)}>
+            <Badge variant="ghost" className={`pill pill-${r.status}`}>{RUN_STATUS_TEXT[r.status]}</Badge>
             <span className="run-row-main">{origin(r)}</span>
             <span className="run-row-time">{timeAgo(r.startedAt)}</span>
-          </button>
+          </Button>
         </li>
       ))}
     </ul>
@@ -251,17 +254,17 @@ function Timeline({ run, nodes, liveSteps, scrub, maxSeq, onScrub, onLocate, onD
           <label className="field-label" htmlFor={`comment-${id}`}>
             Comment (optional)
           </label>
-          <textarea id={`comment-${id}`} className="input" rows={2} value={comments[id] ?? ""} onChange={(e) => setComments((c) => ({ ...c, [id]: e.target.value }))} placeholder="The step receives this with the decision" />
+          <Textarea id={`comment-${id}`} className="input" rows={2} value={comments[id] ?? ""} onChange={(e) => setComments((c) => ({ ...c, [id]: e.target.value }))} placeholder="The step receives this with the decision" />
           <div className="row">
-            <button className="btn btn-primary" onClick={() => onDecide(id, "approve", comments[id] ?? "")}>
+            <Button variant="default" className="btn btn-primary" onClick={() => onDecide(id, "approve", comments[id] ?? "")}>
               Approve
-            </button>
-            <button className="btn btn-cancel" onClick={() => onDecide(id, "reject", comments[id] ?? "")}>
+            </Button>
+            <Button variant="outline" className="btn btn-cancel" onClick={() => onDecide(id, "reject", comments[id] ?? "")}>
               Reject
-            </button>
-            <button className="btn btn-quiet" onClick={() => onLocate(id)}>
+            </Button>
+            <Button variant="ghost" className="btn btn-quiet" onClick={() => onLocate(id)}>
               <LocateIcon /> Show on board
-            </button>
+            </Button>
           </div>
         </div>
       ))}
@@ -281,10 +284,10 @@ function Timeline({ run, nodes, liveSteps, scrub, maxSeq, onScrub, onLocate, onD
                   <span className="status-dot" />
                 </span>
                 {line.body ? (
-                  <button className="journal-text" aria-expanded={expanded} onClick={() => toggle(e.seq)}>
+                  <Button variant="plain" className="journal-text" aria-expanded={expanded} onClick={() => toggle(e.seq)}>
                     {name && <strong>{name}</strong>} <span className="muted">{line.verb}</span>
                     <ChevronDownIcon size={14} />
-                  </button>
+                  </Button>
                 ) : (
                   <span className={`journal-text ${isLog ? "is-log" : ""}`}>
                     {name && <strong>{name}</strong>} <span className={isLog ? "mono" : "muted"}>{line.verb}</span>
@@ -293,13 +296,13 @@ function Timeline({ run, nodes, liveSteps, scrub, maxSeq, onScrub, onLocate, onD
                 {line.meta && <span className="journal-meta">{line.meta}</span>}
                 <span className="journal-tools">
                   {e.nodeId && (
-                    <button className="icon-btn" aria-label={`Show ${name} on the board`} title="Show on board" onClick={() => onLocate(e.nodeId!)}>
+                    <Button variant="ghost" size="icon" className="icon-btn" aria-label={`Show ${name} on the board`} title="Show on board" onClick={() => onLocate(e.nodeId!)}>
                       <LocateIcon />
-                    </button>
+                    </Button>
                   )}
-                  <button className="icon-btn" aria-label={`Replay the board to ${clock(e.ts)}`} title="Replay the board to this moment" onClick={() => onScrub(e.seq >= maxSeq ? null : e.seq)}>
+                  <Button variant="ghost" size="icon" className="icon-btn" aria-label={`Replay the board to ${clock(e.ts)}`} title="Replay the board to this moment" onClick={() => onScrub(e.seq >= maxSeq ? null : e.seq)}>
                     <RewindIcon />
-                  </button>
+                  </Button>
                 </span>
               </div>
               {expanded && line.body && (
@@ -336,11 +339,11 @@ function Overview({ run, nodes, steps, selectedId, live, onSelectStep, onFork }:
           if (!v || v.status === "pending") return null;
           return (
             <li key={id}>
-              <button className={`timeline-row status-${v.status} ${v.cached || v.seeded ? "is-replayed" : ""} ${selectedId === id ? "is-current" : ""}`} onClick={() => onSelectStep(id)}>
+              <Button variant="plain" className={`timeline-row status-${v.status} ${v.cached || v.seeded ? "is-replayed" : ""} ${selectedId === id ? "is-current" : ""}`} onClick={() => onSelectStep(id)}>
                 <span className="status-dot" aria-hidden />
                 <span className="timeline-name">{byId.get(id)?.name ?? id}</span>
                 <span className="timeline-meta">{v.status === "done" ? (v.cached ? "cache" : v.seeded ? "reused" : formatMs(v.durationMs)) : v.status}</span>
-              </button>
+              </Button>
             </li>
           );
         })}
@@ -351,9 +354,9 @@ function Overview({ run, nodes, steps, selectedId, live, onSelectStep, onFork }:
             <div className="overview-detail-head">
               <h3>{selected.name}</h3>
               {!live && selected.type !== "trigger" && (
-                <button className="btn" onClick={() => onFork(selected.id)} title="Reuses every unaffected result and runs this step and everything after it again, with your latest edits">
+                <Button variant="outline" className="btn" onClick={() => onFork(selected.id)} title="Reuses every unaffected result and runs this step and everything after it again, with your latest edits">
                   <RerunIcon /> Re-run from this step
-                </button>
+                </Button>
               )}
             </div>
             {view.error && <p className="issue issue-error">{view.error}</p>}

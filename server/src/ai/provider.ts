@@ -1,9 +1,11 @@
 /**
- * Zero-cost AI providers. StepBoard never calls a paid API:
- *  - `ollama`: a local Ollama server (default http://127.0.0.1:11434, model qwen3.5:9b).
- *  - `openai`: any OpenAI-compatible *local* server: llama.cpp `llama-server`, LM Studio, vLLM.
+ * AI providers:
+ *  - `ollama`: a local Ollama server (default http://127.0.0.1:11434, model qwen3.5:9b). Free; the default.
+ *  - `openai`: any OpenAI-compatible server: a hosted service with your own API key, or a local
+ *    llama.cpp `llama-server`, LM Studio or vLLM.
  *  - `mock`: deterministic canned answers so tests and offline demos work without a model.
  */
+import { isTransientStatus, retryAfterMs, StepError } from "../engine/step-error.ts";
 
 /** A single chat request. `json` asks the model for a JSON-only answer. */
 export interface ChatRequest {
@@ -63,8 +65,18 @@ export class OllamaProvider implements AiProvider {
       this.noStructuredOutput.add(model);
       res = await this.post(req, model, false);
     }
-    if (!res.ok) throw new Error(`Ollama: ${res.error}`);
+    if (!res.ok) throw new StepError(res.status === 404 ? `Ollama doesn't have the model '${model}'. Run: ollama pull ${model}` : `Ollama: ${res.error}`, { status: res.status, transient: isTransientStatus(res.status), permanent: !isTransientStatus(res.status) && res.status < 500 });
     return { text: res.text, model, ms: Date.now() - t0 };
+  }
+
+  /** `fetch`, with a message that says how to fix an Ollama that isn't running. */
+  private async send(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      if (init.signal?.aborted) throw err;
+      throw new StepError(`Ollama isn't running at ${this.baseUrl}. Start it, or add an API key in Settings.`, { transient: true });
+    }
   }
 
   /** One /api/chat call; with `useFormat` off, a schema is described in the prompt instead. */
@@ -74,7 +86,7 @@ export class OllamaProvider implements AiProvider {
       ...(req.system ? [{ role: "system", content: req.system }] : []),
       { role: "user", content: req.prompt + (req.json ? JSON_NUDGE : "") + schemaHint },
     ];
-    const res = await fetch(`${this.baseUrl}/api/chat`, {
+    const res = await this.send(`${this.baseUrl}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model, messages, stream: false, think: false, ...(useFormat ? { format: req.schema } : {}), options: { temperature: req.temperature ?? 0.2 } }),
@@ -97,7 +109,7 @@ export class OllamaProvider implements AiProvider {
   }
 }
 
-/** Talks to an OpenAI-compatible /v1/chat/completions endpoint (local servers; key optional). */
+/** Talks to any OpenAI-compatible server: a hosted service with a key, or llama.cpp, LM Studio, vLLM. */
 export class OpenAICompatibleProvider implements AiProvider {
   readonly name = "openai";
   readonly defaultModel: string;
@@ -111,34 +123,86 @@ export class OpenAICompatibleProvider implements AiProvider {
     this.apiKey = apiKey;
   }
 
-  /** Sends one chat completion request; works with llama.cpp, LM Studio and vLLM servers. */
+  private headers(): Record<string, string> {
+    return { "content-type": "application/json", ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}) };
+  }
+
+  /** Turns a refused or failed request into a message that says what to do; never repeats the key. */
+  private async request(path: string, init: RequestInit): Promise<unknown> {
+    let res: Response;
+    try {
+      res = await fetch(this.baseUrl + path, { ...init, headers: this.headers() });
+    } catch (err) {
+      if (init.signal?.aborted) throw err;
+      throw new StepError(`Can't reach the model server at ${this.baseUrl}. Check your connection and the address in Settings.`, { transient: true });
+    }
+    const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } } | { error?: { message?: string } }[];
+    if (res.ok) return body;
+    let detail = (Array.isArray(body) ? body[0] : body)?.error?.message ?? res.statusText;
+    if (this.apiKey) detail = detail.split(this.apiKey).join("[key]");
+    const status = res.status;
+    const transient = isTransientStatus(status);
+    // Gemini refuses a bad key with 400, so the wording matters as well as the status.
+    if (status === 401 || status === 403 || (!transient && /api[ _-]?key/i.test(detail))) throw new StepError(`The API key was rejected (HTTP ${status}). Open Settings and check the key.`, { status, permanent: true });
+    if (status === 402) throw new StepError(`The model service wants payment or has no credit left (HTTP 402): ${detail}`, { status, permanent: true });
+    if (status === 404) throw new StepError(`The model service doesn't know this model or address (HTTP 404): ${detail}. Check both in Settings.`, { status, permanent: true });
+    // Any other refusal of the request itself would be refused again.
+    throw new StepError(`Model server (HTTP ${status}): ${detail}`, { status, transient, permanent: !transient && status >= 400 && status < 500, retryAfterMs: retryAfterMs(res.headers) });
+  }
+
+  /** Sends one chat completion request. */
   async chat(req: ChatRequest): Promise<ChatResponse> {
     const t0 = Date.now();
     const model = req.model || this.defaultModel;
+    const schemaHint = req.schema ? `\n\nThe JSON must match this JSON Schema:\n${JSON.stringify(req.schema)}` : "";
     const messages = [
       ...(req.system ? [{ role: "system", content: req.system }] : []),
-      { role: "user", content: req.prompt + (req.json ? JSON_NUDGE : "") },
+      { role: "user", content: req.prompt + (req.json ? JSON_NUDGE : "") + schemaHint },
     ];
-    const res = await fetch(`${this.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}) },
-      body: JSON.stringify({ model, messages, temperature: req.temperature ?? 0.2 }),
-      signal: req.signal,
-    });
-    const body = (await res.json().catch(() => ({}))) as { choices?: { message?: { content?: string } }[]; error?: { message?: string } };
-    if (!res.ok) throw new Error(`Model server: ${body.error?.message ?? res.statusText}`);
+    // No temperature unless asked for, and some hosted models refuse any value but their own.
+    const send = (temperature?: number) =>
+      this.request("/chat/completions", { method: "POST", body: JSON.stringify({ model, messages, temperature }), signal: req.signal });
+    const body = (await send(req.temperature).catch((err: StepError) => {
+      if (req.temperature !== undefined && err.status === 400 && /temperature/i.test(err.message)) return send();
+      throw err;
+    })) as { choices?: { message?: { content?: string } }[] };
     return { text: body.choices?.[0]?.message?.content ?? "", model, ms: Date.now() - t0 };
+  }
+
+  /** The service's model ids; throws with the reason when it can't be asked. */
+  async fetchModels(signal: AbortSignal = AbortSignal.timeout(8000)): Promise<string[]> {
+    const body = (await this.request("/models", { signal })) as { data?: { id: string }[] };
+    // Gemini prefixes ids with "models/", which its chat endpoint doesn't need.
+    return (body.data ?? []).map((m) => m.id.replace(/^models\//, ""));
   }
 
   /** Reads /v1/models. */
   async listModels(): Promise<string[]> {
     try {
-      const res = await fetch(`${this.baseUrl}/models`, { signal: AbortSignal.timeout(2000) });
-      const body = (await res.json()) as { data?: { id: string }[] };
-      return (body.data ?? []).map((m) => m.id);
+      return await this.fetchModels();
     } catch {
       return [];
     }
+  }
+}
+
+/** The provider in use, replaceable while the server runs (a key saved from the board). */
+export class SwitchableProvider implements AiProvider {
+  current: AiProvider;
+  constructor(initial: AiProvider) {
+    this.current = initial;
+  }
+  get name() {
+    return this.current.name;
+  }
+  get defaultModel() {
+    return this.current.defaultModel;
+  }
+  chat(req: ChatRequest) {
+    return this.current.chat(req);
+  }
+  listModels() {
+    return this.current.listModels();
   }
 }
 

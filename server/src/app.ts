@@ -6,9 +6,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
-import type { AiProvider } from "./ai/provider.ts";
+import { OpenAICompatibleProvider, SwitchableProvider, type AiProvider } from "./ai/provider.ts";
 import { openDatabase } from "./db/database.ts";
-import { ApprovalRepo, MemoryRepo, RunRepo, SecretRepo, SeenRepo, SqliteStepCache, StatsRepo, TriggerStateRepo, WorkflowRepo } from "./db/repositories.ts";
+import { ApprovalRepo, MemoryRepo, RunRepo, SecretRepo, SeenRepo, SettingsRepo, SqliteStepCache, StatsRepo, TriggerStateRepo, WorkflowRepo } from "./db/repositories.ts";
 import type { WorkflowGraph } from "./engine/types.ts";
 import { FileRepo } from "./files/repo.ts";
 import { createApi } from "./http/api.ts";
@@ -143,8 +143,16 @@ export function createApp(opts: AppOptions) {
   const registry = createRegistry();
   const lane = new ModelLane(opts.modelSlots ?? 1);
   // The Composer and Draft fields are dialogs a person is watching: first in the lane.
-  const composerAi = lanedProvider(opts.ai, lane, () => ({ priority: Number.POSITIVE_INFINITY, interactive: true }));
-  const manager = new RunManager({ workflows, runs, approvals, stats, cache, registry, secrets, memory, seen, files, lane, ai: opts.ai, concurrency: opts.concurrency });
+  // The key saved from the board wins over the environment; clearing it goes back.
+  const settings = new SettingsRepo(db);
+  const ai = new SwitchableProvider(opts.ai);
+  const applyAi = () => {
+    const saved = settings.ai();
+    ai.current = saved ? new OpenAICompatibleProvider(saved.baseUrl, saved.model, saved.apiKey) : opts.ai;
+  };
+  applyAi();
+  const composerAi = lanedProvider(ai, lane, () => ({ priority: Number.POSITIVE_INFINITY, interactive: true }));
+  const manager = new RunManager({ workflows, runs, approvals, stats, cache, registry, secrets, memory, seen, files, lane, ai, concurrency: opts.concurrency });
   if (opts.examplesDir) seedExamples(workflows, opts.examplesDir);
   const recovered = manager.recover();
 
@@ -191,7 +199,15 @@ export function createApp(opts: AppOptions) {
     if (run) failure.runFinished(run);
   }
 
-  const api = createApi({ workflows, runs, approvals, cache, manager, registry, secrets, memory, seen, files, triggers, triggerState, pdfEngine: opts.pdfEngine === undefined ? findEngine() : opts.pdfEngine, ai: opts.ai, composerAi, lane, composerModel: opts.composerModel });
+  const api = createApi({ workflows, runs, approvals, cache, manager, registry, secrets, memory, seen, files, triggers, triggerState, pdfEngine: opts.pdfEngine === undefined ? findEngine() : opts.pdfEngine, ai, composerAi, lane, composerModel: opts.composerModel,
+    settings,
+    // Cached AI answers came from the old model, so they go with it.
+    saveAi: (value) => {
+      settings.setAi(value);
+      applyAi();
+      cache.clear();
+    },
+  });
 
   const server: Server = createServer(async (req, res) => {
     try {

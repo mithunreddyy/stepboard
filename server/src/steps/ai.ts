@@ -49,7 +49,7 @@ export const llmStep: StepDefinition = {
   type: "llm",
   label: "AI Prompt",
   category: "AI",
-  description: "Sends a prompt to a local model (Ollama by default). With JSON output on, the answer is parsed into structured data you can reference downstream.",
+  description: "Sends a prompt to your AI model (Ollama by default). With JSON output on, the answer is parsed into structured data you can reference downstream.",
   fields: [
     { key: "prompt", label: "Prompt", kind: "textarea", template: true },
     { key: "system", label: "System instructions", kind: "textarea", template: true },
@@ -129,7 +129,7 @@ export const aiRouteStep: StepDefinition = {
   type: "ai_route",
   label: "AI Router",
   category: "AI",
-  description: "A local model reads the text and picks exactly one of your named branches (e.g. bug / billing / other). The last branch is the fallback.",
+  description: "The AI model reads the text and picks exactly one of your named branches (e.g. bug / billing / other). The last branch is the fallback.",
   fields: [
     { key: "text", label: "Text to classify", kind: "textarea", template: true },
     { key: "branches", label: "Branches", kind: "branches" },
@@ -172,7 +172,8 @@ export const aiRouteStep: StepDefinition = {
         reason = toText(parsed.reason);
       } else ctx.log(`Model answered '${name}', which is not a branch; using '${fallback}'`);
     } catch (err) {
-      if (ctx.signal.aborted) throw err;
+      // A rejected key or unknown model is a setup mistake; routing to the fallback would hide it.
+      if (ctx.signal.aborted || (err as { permanent?: boolean }).permanent) throw err;
       ctx.log(`Routing failed (${(err as Error).message}); using '${fallback}'`);
     }
     return { output: { branch, reason }, handles: [branch] };

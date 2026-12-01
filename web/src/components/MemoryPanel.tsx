@@ -2,6 +2,7 @@
  * What a workflow remembers between runs, shown under Remember and Only new items steps.
  * Values are read-only here; Forget removes them so the next run starts without them.
  */
+import { Button } from "@/components/ui/button";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useLive } from "../lib/live.ts";
@@ -48,9 +49,9 @@ export function MemoryPanel({ workflowId, stepId, stepType }: Props) {
       <section className="memory-panel" aria-label="Remembered items">
         <p>{count === 1 ? "1 item remembered." : `${count} items remembered.`} Items count once their run succeeds.</p>
         {count > 0 && (
-          <button className="btn btn-quiet danger-text" onClick={() => forget(api.forgetSeen(workflowId, stepId))}>
+          <Button variant="ghost" className="btn btn-quiet danger-text" onClick={() => forget(api.forgetSeen(workflowId, stepId))}>
             Forget all
-          </button>
+          </Button>
         )}
       </section>
     );
@@ -67,9 +68,9 @@ export function MemoryPanel({ workflowId, stepId, stepType }: Props) {
             <li key={m.key} className="memory-row">
               <div className="memory-row-head">
                 <code>{`memory.${m.key}`}</code>
-                <button className="btn btn-quiet danger-text" aria-label={`Forget ${m.key}`} onClick={() => forget(api.forgetMemory(workflowId, m.key))}>
+                <Button variant="ghost" className="btn btn-quiet danger-text" aria-label={`Forget ${m.key}`} onClick={() => forget(api.forgetMemory(workflowId, m.key))}>
                   Forget
-                </button>
+                </Button>
               </div>
               <JsonView value={m.value} />
             </li>

@@ -3,6 +3,12 @@
  * workflow's trigger step. PDF, text and Markdown files show their extracted text for fixing;
  * CSV shows its first rows, JSON its value.
  */
+import { BlurFade } from "@/components/ui/blur-fade";
+import { confirm } from "./Confirm.tsx";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api.ts";
 import { timeAgo } from "../lib/run-state.ts";
@@ -86,15 +92,15 @@ function UploadForm({ onDone }: { onDone: (message: string) => void }) {
         <label className="field-label" htmlFor="new-file-name">
           Name
         </label>
-        <input id="new-file-name" className="input mono" value={name} onChange={(e) => setName(e.target.value)} aria-describedby="new-file-name-help" autoComplete="off" spellCheck={false} />
+        <Input id="new-file-name" className="input mono" value={name} onChange={(e) => setName(e.target.value)} aria-describedby="new-file-name-help" autoComplete="off" spellCheck={false} />
         <p className="field-help" id="new-file-name-help">
           Steps read it as <code>{`{{ files.${name || "name"}.text }}`}</code>.
         </p>
       </div>
       {error && <p className="field-error">{error}</p>}
-      <button className="btn btn-primary" type="submit" disabled={busy || !file}>
+      <Button variant="default" className="btn btn-primary" type="submit" disabled={busy || !file}>
         {busy ? "Reading the file…" : "Add file"}
-      </button>
+      </Button>
     </form>
   );
 }
@@ -129,17 +135,17 @@ function FileBody({ name, onSaved }: { name: string; onSaved: (message: string) 
     const cols = rows.length ? Object.keys(rows[0]!) : [];
     return rows.length ? (
       <div className="file-table-wrap">
-        <table className="report-table">
+        <Table className="report-table">
           <caption className="field-help">First {rows.length} rows. Steps read all of them as {`{{ files.${name}.data }}`}.</caption>
-          <thead>
-            <tr>{cols.map((c) => <th key={c} scope="col">{c}</th>)}</tr>
-          </thead>
-          <tbody>
+          <TableHeader>
+            <TableRow>{cols.map((c) => <TableHead key={c} scope="col">{c}</TableHead>)}</TableRow>
+          </TableHeader>
+          <TableBody>
             {rows.map((r, i) => (
-              <tr key={i}>{cols.map((c) => <td key={c}>{String(r[c] ?? "")}</td>)}</tr>
+              <TableRow key={i}>{cols.map((c) => <TableCell key={c}>{String(r[c] ?? "")}</TableCell>)}</TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
     ) : (
       <p className="muted">This CSV has a header row and no data rows.</p>
@@ -167,15 +173,15 @@ function FileBody({ name, onSaved }: { name: string; onSaved: (message: string) 
       <p className="field-help" id={`text-${name}-help`}>
         {detail.type === "pdf" ? "Pulled out of the PDF. Fix anything the reader got wrong; the PDF itself is not changed." : "Edit it here or replace the file."}
       </p>
-      <textarea id={`text-${name}`} className="input mono file-text" rows={14} value={text} onChange={(e) => setText(e.target.value)} aria-describedby={`text-${name}-help`} spellCheck={false} />
+      <Textarea id={`text-${name}`} className="input mono file-text" rows={14} value={text} onChange={(e) => setText(e.target.value)} aria-describedby={`text-${name}-help`} spellCheck={false} />
       <div className="row">
-        <button className="btn btn-primary" onClick={() => void save()} disabled={busy || text === detail.text}>
+        <Button variant="default" className="btn btn-primary" onClick={() => void save()} disabled={busy || text === detail.text}>
           Save text
-        </button>
+        </Button>
         {text !== detail.text && (
-          <button className="btn btn-quiet" onClick={() => setText(detail.text)}>
+          <Button variant="ghost" className="btn btn-quiet" onClick={() => setText(detail.text)}>
             Undo changes
-          </button>
+          </Button>
         )}
       </div>
     </div>
@@ -193,7 +199,7 @@ function FileRow({ f, onChanged }: { f: FileSummary; onChanged: (message: string
 
   const replace = async (file: File | undefined) => {
     if (!file) return;
-    if (f.edited && !window.confirm("Replacing this file discards your edits to its text.")) return;
+    if (f.edited && !(await confirm("Replacing this file discards your edits to its text.", "Replace file"))) return;
     try {
       await api.uploadFile(f.name, file, true);
       setError(null);
@@ -218,7 +224,7 @@ function FileRow({ f, onChanged }: { f: FileSummary; onChanged: (message: string
   };
 
   const remove = async () => {
-    if (!window.confirm(f.usedBy.length ? `Used by ${users}. Delete anyway?` : `Delete ${f.name}?`)) return;
+    if (!(await confirm(f.usedBy.length ? `Used by ${users}. Delete anyway?` : `Delete ${f.name}?`, "Delete file"))) return;
     try {
       await api.deleteFile(f.name);
       onChanged(`Deleted ${f.name}.`);
@@ -236,22 +242,22 @@ function FileRow({ f, onChanged }: { f: FileSummary; onChanged: (message: string
           {f.edited ? ", text edited" : ""}
         </span>
         <div className="row">
-          <button className="btn btn-quiet" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <Button variant="ghost" className="btn btn-quiet" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
             {open ? "Close" : "Open"}
-          </button>
-          <label className="btn btn-quiet">
+          </Button>
+          <Button variant="ghost" onClick={() => replaceInput.current?.click()}>
             Replace
-            <input ref={replaceInput} className="visually-hidden" type="file" accept={ACCEPT} onChange={(e) => void replace(e.target.files?.[0])} />
-          </label>
-          <button className="btn btn-quiet" aria-expanded={renaming} onClick={() => setRenaming((r) => !r)}>
+          </Button>
+          <input ref={replaceInput} className="visually-hidden" type="file" accept={ACCEPT} onChange={(e) => void replace(e.target.files?.[0])} />
+          <Button variant="ghost" className="btn btn-quiet" aria-expanded={renaming} onClick={() => setRenaming((r) => !r)}>
             Rename
-          </button>
-          <a className="btn btn-quiet" href={api.fileDownloadUrl(f.name)} download={f.originalName}>
+          </Button>
+          <Button asChild variant="ghost"><a href={api.fileDownloadUrl(f.name)} download={f.originalName}>
             Download
-          </a>
-          <button className="btn btn-quiet danger-text" onClick={() => void remove()}>
+          </a></Button>
+          <Button variant="ghost" className="btn btn-quiet danger-text" onClick={() => void remove()}>
             Delete
-          </button>
+          </Button>
         </div>
       </div>
       <p className="field-help">{f.usedBy.length ? `Used by ${users}.` : "Not used by any workflow yet."}</p>
@@ -260,10 +266,10 @@ function FileRow({ f, onChanged }: { f: FileSummary; onChanged: (message: string
           <label className="visually-hidden" htmlFor={`rename-${f.name}`}>
             New name for {f.name}
           </label>
-          <input id={`rename-${f.name}`} className="input mono input-narrow" value={newName} onChange={(e) => setNewName(e.target.value)} spellCheck={false} />
-          <button className="btn btn-primary" type="submit">
+          <Input id={`rename-${f.name}`} className="input mono input-narrow" value={newName} onChange={(e) => setNewName(e.target.value)} spellCheck={false} />
+          <Button variant="default" className="btn btn-primary" type="submit">
             Rename
-          </button>
+          </Button>
         </form>
       )}
       {error && <p className="field-error">{error}</p>}
@@ -298,12 +304,13 @@ export function FilesView({ openMenu }: Props) {
   return (
     <section className="approvals-page">
       <header className="topbar">
-        <button className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
+        <Button variant="ghost" className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
           Workflows
-        </button>
+        </Button>
         <h1 className="page-title">Files</h1>
       </header>
       <div className="approvals-body">
+        <BlurFade className="page-stack">
         <p className="muted">
           Add a resume, notes or a spreadsheet once and use it from any workflow. Link a file in a workflow's trigger step, then read it as <code>{"{{ files.name.text }}"}</code> or with a Read file step. Files stay on this machine.
         </p>
@@ -315,15 +322,15 @@ export function FilesView({ openMenu }: Props) {
         {error ? (
           <div className="empty-state">
             <p className="issue issue-error">Couldn't load files: {error}</p>
-            <button className="btn" onClick={() => void load()}>
+            <Button variant="outline" className="btn" onClick={() => void load()}>
               Try again
-            </button>
+            </Button>
           </div>
         ) : items === null ? (
           <p role="status">Loading files…</p>
         ) : items.length === 0 ? (
           <div className="empty-state">
-            <h2 className="serif-heading">No files yet</h2>
+            <h2 className="display-heading">No files yet</h2>
             <p>Add your resume as a PDF to score job postings against it, or a CSV of companies to check.</p>
           </div>
         ) : (
@@ -337,6 +344,7 @@ export function FilesView({ openMenu }: Props) {
           <h2 className="field-label">Add a file</h2>
           <UploadForm onDone={changed} />
         </section>
+        </BlurFade>
       </div>
     </section>
   );

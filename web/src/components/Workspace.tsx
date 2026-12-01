@@ -6,6 +6,13 @@
  * measured sizes React Flow needs). The StepBoard graph is derived from them for saving, and run
  * overlays reach the cards through BoardContext so they never touch the node objects.
  */
+import { Badge } from "@/components/ui/badge";
+import { confirm } from "./Confirm.tsx";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
 import {
   MiniMap,
   ReactFlow,
@@ -25,12 +32,14 @@ import { useMediaQuery } from "../lib/media.ts";
 import { edgeStates, foldRun, formatMs } from "../lib/run-state.ts";
 import type { CatalogStep, Health, Insights, Issue, Json, RunDetail, RunEvent, RunSummary, StepNode, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowSummary } from "../types.ts";
 import { Dialog } from "./Dialog.tsx";
-import { HighlightEdge } from "./HighlightEdge.tsx";
 import { CloseIcon, FitIcon, MinusIcon, PlayIcon, PlusIcon, RedoIcon, UndoIcon } from "./Icons.tsx";
 import { Menu } from "./Menu.tsx";
 import { RUN_STATUS_TEXT, RunConsole } from "./RunConsole.tsx";
 import { BoardContext, StepCard, type CardActions } from "./StepCard.tsx";
 import { StepInspector } from "./StepInspector.tsx";
+
+/** On a phone, stay readable and let the person pan rather than shrinking the graph to specks. */
+const smallestZoom = () => (window.matchMedia("(max-width: 767px)").matches ? 0.55 : 0.15);
 
 /** Props from the app shell. */
 interface Props {
@@ -48,9 +57,6 @@ interface Props {
 
 /** Card component registry for React Flow (module-level so it is referentially stable). */
 const NODE_TYPES = { step: StepCard };
-/** Every wire uses the highlighter edge, so the run overlay is pure CSS on its classes. */
-const EDGE_TYPES = { highlight: HighlightEdge };
-const DEFAULT_EDGE = { type: "highlight" };
 
 /** Save status shown next to the title. */
 type SaveState = "saved" | "saving" | "unsaved" | "error";
@@ -101,18 +107,18 @@ function ZoomIsland() {
   const flow = useReactFlow();
   return (
     <div className="island island-zoom" role="toolbar" aria-label="Zoom">
-      <button className="icon-btn" aria-label="Zoom out" title="Zoom out" onClick={() => void flow.zoomOut({ duration: 150 })}>
+      <Button variant="ghost" size="icon" className="icon-btn" aria-label="Zoom out" title="Zoom out" onClick={() => void flow.zoomOut({ duration: 150 })}>
         <MinusIcon />
-      </button>
-      <button className="zoom-level" aria-label={`Zoom ${Math.round(zoom * 100)}%, reset to 100%`} title="Reset to 100%" onClick={() => void flow.zoomTo(1, { duration: 150 })}>
+      </Button>
+      <Button variant="plain" className="zoom-level" aria-label={`Zoom ${Math.round(zoom * 100)}%, reset to 100%`} title="Reset to 100%" onClick={() => void flow.zoomTo(1, { duration: 150 })}>
         {Math.round(zoom * 100)}%
-      </button>
-      <button className="icon-btn" aria-label="Zoom in" title="Zoom in" onClick={() => void flow.zoomIn({ duration: 150 })}>
+      </Button>
+      <Button variant="ghost" size="icon" className="icon-btn" aria-label="Zoom in" title="Zoom in" onClick={() => void flow.zoomIn({ duration: 150 })}>
         <PlusIcon />
-      </button>
-      <button className="icon-btn" aria-label="Fit the board in view" title="Fit in view" onClick={() => void flow.fitView({ padding: "40px", minZoom: 0.15, duration: 300 })}>
+      </Button>
+      <Button variant="ghost" size="icon" className="icon-btn" aria-label="Fit the board in view" title="Fit in view" onClick={() => void flow.fitView({ padding: "40px", minZoom: smallestZoom(), duration: 300 })}>
         <FitIcon />
-      </button>
+      </Button>
     </div>
   );
 }
@@ -213,7 +219,14 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
   useEffect(() => {
     if (!measured || fitted.current) return;
     fitted.current = true;
-    requestAnimationFrame(() => void flow.fitView({ padding: "40px", minZoom: 0.15 }));
+    requestAnimationFrame(async () => {
+      await flow.fitView({ padding: "40px", minZoom: smallestZoom() });
+      // A graph too wide for a phone opens at its start, not its middle.
+      if (!window.matchMedia("(max-width: 767px)").matches) return;
+      const { x, y, zoom } = flow.getViewport();
+      const left = Math.min(...flow.getNodes().map((n) => n.position.x));
+      if (left * zoom + x < 16) void flow.setViewport({ x: 16 - left * zoom, y, zoom });
+    });
   }, [measured, flow]);
 
   /** Persists the graph if it changed since the last save (optimistic concurrency on version). */
@@ -354,7 +367,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
     return edges.map((e) => {
       const state = edgeView?.get(e.id);
       const onPath = showCritical && path.some((id, i) => id === e.source && path[i + 1] === e.target);
-      return { ...e, type: "highlight", className: [state ? `edge-${state}` : "", onPath ? "edge-critical" : ""].join(" ") };
+      return { ...e, animated: state === "active", className: [state ? `edge-${state}` : "", onPath ? "edge-critical" : ""].join(" ") };
     });
   }, [edges, edgeView, showCritical, insights]);
 
@@ -450,7 +463,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
       const laid = await api.layout(graph);
       const pos = new Map(laid.nodes.map((n) => [n.id, n.position]));
       setNodes((ns) => ns.map((n) => ({ ...n, position: pos.get(n.id) ?? n.position })));
-      requestAnimationFrame(() => void flow.fitView({ padding: "40px", minZoom: 0.15, duration: 300 }));
+      requestAnimationFrame(() => void flow.fitView({ padding: "40px", minZoom: smallestZoom(), duration: 300 }));
     } catch (e) {
       notify(`Couldn't tidy the board: ${(e as Error).message}`);
     }
@@ -566,7 +579,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
 
   /** Deletes the whole workflow after confirmation. */
   const remove = useCallback(async () => {
-    if (!detail || !window.confirm(`Delete "${detail.name}" and all its runs? This can't be undone.`)) return;
+    if (!detail || !(await confirm(`Delete "${detail.name}" and all its runs? This can't be undone.`, "Delete workflow"))) return;
     await api.deleteWorkflow(workflowId);
     onDeleted();
   }, [detail, workflowId, onDeleted]);
@@ -575,9 +588,9 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
     return (
       <div className="workspace-message">
         <p>Couldn't open this workflow: {loadError}</p>
-        <button className="btn" onClick={() => void load()}>
+        <Button variant="outline" className="btn" onClick={() => void load()}>
           Try again
-        </button>
+        </Button>
       </div>
     );
   if (!detail)
@@ -623,8 +636,6 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                 nodes={nodes}
                 edges={viewEdges}
                 nodeTypes={NODE_TYPES}
-                edgeTypes={EDGE_TYPES}
-                defaultEdgeOptions={DEFAULT_EDGE}
                 onNodesChange={onNodesChange}
                 onEdgesChange={onEdgesChange}
                 onConnect={onConnect}
@@ -633,7 +644,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                 onNodeClick={() => setSheetOpen(true)}
                 deleteKeyCode={["Backspace", "Delete"]}
                 fitView
-                fitViewOptions={{ padding: "40px", minZoom: 0.15 }}
+                fitViewOptions={{ padding: "40px", minZoom: smallestZoom() }}
                 minZoom={0.15}
               >
                 <MiniMap pannable zoomable className="minimap" nodeColor="var(--mini-node)" maskColor="var(--mini-mask)" />
@@ -641,28 +652,28 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
 
               <div className="board-top">
                 <div className="island island-title">
-                  <button className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
+                  <Button variant="ghost" className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
                     Workflows
-                  </button>
-                  <input className="title-input" aria-label="Workflow name" defaultValue={detail.name} key={detail.name} onBlur={(e) => void rename(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+                  </Button>
+                  <Input className="title-input" aria-label="Workflow name" defaultValue={detail.name} key={detail.name} onBlur={(e) => void rename(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
                   <span className={`save-state save-${save}`} role="status">
                     {{ saved: `Saved, v${version.current}`, saving: "Saving…", unsaved: "Unsaved", error: "Not saved" }[save]}
                   </span>
                 </div>
                 <div className="island island-actions">
                   {issues.length > 0 && (
-                    <button className={`btn ${errorCount ? "btn-warn" : "btn-quiet"}`} onClick={() => setIssuesOpen(true)}>
+                    <Button variant="outline" className={`btn ${errorCount ? "btn-warn" : "btn-quiet"}`} onClick={() => setIssuesOpen(true)}>
                       {errorCount ? `${errorCount} ${errorCount === 1 ? "problem" : "problems"}` : `${warnCount} ${warnCount === 1 ? "note" : "notes"}`}
-                    </button>
+                    </Button>
                   )}
                   {run && !consoleOpen && (
-                    <button className={`run-chip status-${run.status}`} onClick={() => setConsoleOpen(true)} aria-label={`Open the console: run ${RUN_STATUS_TEXT[run.status]}`}>
-                      <span className={`pill pill-${run.status}`}>{RUN_STATUS_TEXT[run.status]}</span>
-                    </button>
+                    <Button variant="plain" className={`run-chip status-${run.status}`} onClick={() => setConsoleOpen(true)} aria-label={`Open the console: run ${RUN_STATUS_TEXT[run.status]}`}>
+                      <Badge variant="ghost" className={`pill pill-${run.status}`}>{RUN_STATUS_TEXT[run.status]}</Badge>
+                    </Button>
                   )}
-                  <button ref={runsButton} className={`btn btn-quiet runs-toggle ${consoleOpen ? "is-on" : ""}`} aria-pressed={consoleOpen} onClick={() => setConsoleOpen((v) => !v)}>
+                  <Button variant="ghost" ref={runsButton} className={`btn btn-quiet runs-toggle ${consoleOpen ? "is-on" : ""}`} aria-pressed={consoleOpen} onClick={() => setConsoleOpen((v) => !v)}>
                     Runs{runs.length ? ` ${runs.length}` : ""}
-                  </button>
+                  </Button>
                   <Menu
                     label="More actions"
                     items={[
@@ -678,19 +689,19 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
               <div className="board-bottom">
                 <ZoomIsland />
                 <div className="island island-command" role="toolbar" aria-label="Board">
-                  <button className="icon-btn" aria-label="Undo" title={`Undo (${mod}Z)`} disabled={!canUndo} onClick={undo}>
+                  <Button variant="ghost" size="icon" className="icon-btn" aria-label="Undo" title={`Undo (${mod}Z)`} disabled={!canUndo} onClick={undo}>
                     <UndoIcon />
-                  </button>
-                  <button className="icon-btn" aria-label="Redo" title={`Redo (${mod}${mod === "⌘" ? "⇧Z" : "Y"})`} disabled={!canRedo} onClick={redo}>
+                  </Button>
+                  <Button variant="ghost" size="icon" className="icon-btn" aria-label="Redo" title={`Redo (${mod}${mod === "⌘" ? "⇧Z" : "Y"})`} disabled={!canRedo} onClick={redo}>
                     <RedoIcon />
-                  </button>
+                  </Button>
                   <span className="island-rule" aria-hidden />
-                  <button className="btn btn-quiet" onClick={() => setAddOpen(true)}>
+                  <Button variant="ghost" className="btn btn-quiet" onClick={() => setAddOpen(true)}>
                     <PlusIcon /> Add step
-                  </button>
-                  <button className="btn btn-primary" onClick={openRunDialog}>
+                  </Button>
+                  <Button variant="default" className="btn btn-primary" onClick={openRunDialog}>
                     <PlayIcon size={14} /> Run
-                  </button>
+                  </Button>
                 </div>
               </div>
             </div>
@@ -708,9 +719,9 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
             >
               <div className="inspector-head">
                 <h2>{selected ? (catalog.get(selected.type)?.label ?? "Step") : "Workflow"}</h2>
-                <button className="icon-btn sheet-close" aria-label="Close panel" onClick={closeInspector}>
+                <Button variant="ghost" size="icon" className="icon-btn sheet-close" aria-label="Close panel" onClick={closeInspector}>
                   <CloseIcon />
-                </button>
+                </Button>
               </div>
               {selected ? (
                 <StepInspector
@@ -728,7 +739,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                 />
               ) : (
                 <div className="inspector-body">
-                  <h3 className="serif-heading">No step selected</h3>
+                  <h3 className="display-heading">No step selected</h3>
                   <p className="empty">Select a step on the board to edit it, or add one with Add step.</p>
                   {detail.description && <p className="step-description">{detail.description}</p>}
                   {insights && insights.steps.some((s) => s.learned) && (
@@ -797,12 +808,12 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
             </div>
           )}
           <nav className="sheet-bar" aria-label="Panels">
-            <button className="btn" onClick={() => setSheetOpen(true)}>
+            <Button variant="outline" className="btn" onClick={() => setSheetOpen(true)}>
               Step
-            </button>
-            <button className="btn" onClick={() => setConsoleOpen(true)}>
+            </Button>
+            <Button variant="outline" className="btn" onClick={() => setConsoleOpen(true)}>
               Runs
-            </button>
+            </Button>
           </nav>
         </div>
       </div>
@@ -815,10 +826,10 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
               <ul>
                 {g.items.map((s) => (
                   <li key={s.type}>
-                    <button className="palette-item" onClick={() => addStep(s)}>
+                    <Button variant="plain" className="palette-item" onClick={() => addStep(s)}>
                       <strong>{s.label}</strong>
                       <span>{s.description}</span>
-                    </button>
+                    </Button>
                   </li>
                 ))}
               </ul>
@@ -833,12 +844,12 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
         onClose={() => setRunDialog(false)}
         footer={
           <>
-            <button className="btn btn-quiet" onClick={() => setRunDialog(false)}>
+            <Button variant="ghost" className="btn btn-quiet" onClick={() => setRunDialog(false)}>
               Cancel
-            </button>
-            <button className="btn btn-primary" onClick={() => void startRun()}>
+            </Button>
+            <Button variant="default" className="btn btn-primary" onClick={() => void startRun()}>
               Start run
-            </button>
+            </Button>
           </>
         }
       >
@@ -846,7 +857,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
           <label className="field-label" htmlFor="run-input">
             Input (available as <code>{"{{ input }}"}</code>)
           </label>
-          <textarea id="run-input" className="input mono" rows={8} value={runInput} onChange={(e) => setRunInput(e.target.value)} spellCheck={false} />
+          <Textarea id="run-input" className="input mono" rows={8} value={runInput} onChange={(e) => setRunInput(e.target.value)} spellCheck={false} />
           {runInputError && <p className="field-error">{runInputError}</p>}
         </div>
         {usesModels && (
@@ -854,19 +865,19 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
             <label className="field-label" htmlFor="run-model">
               Model for AI steps
             </label>
-            <select id="run-model" className="input" value={runModel} onChange={(e) => setRunModel(e.target.value)}>
+            <NativeSelect id="run-model" className="input" value={runModel} onChange={(e) => setRunModel(e.target.value)}>
               <option value="">Default ({health?.ai.defaultModel ?? "server default"})</option>
               {(health?.ai.models ?? []).filter((m) => m !== health?.ai.defaultModel).map((m) => (
                 <option key={m} value={m}>
                   {m}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
             <p className="field-help">Applies to AI steps without their own model, including steps inside Map runs. Smaller models answer faster; larger ones follow instructions better.</p>
           </div>
         )}
         <label className="check">
-          <input type="checkbox" checked={useCache} onChange={(e) => setUseCache(e.target.checked)} />
+          <Checkbox checked={useCache} onCheckedChange={(v) => setUseCache(v === true)} />
           <span>Reuse cached results for steps whose inputs haven't changed</span>
         </label>
       </Dialog>
@@ -875,7 +886,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
         <ul className="issue-list">
           {issues.map((i, k) => (
             <li key={k}>
-              <button
+              <Button variant="plain"
                 className={`issue issue-${i.level} issue-btn`}
                 onClick={() => {
                   if (i.nodeId) setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === i.nodeId })));
@@ -884,7 +895,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                 }}
               >
                 {i.message}
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

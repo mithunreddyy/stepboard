@@ -1,7 +1,7 @@
 /**
  * Typed API client and the live event subscription.
  */
-import type { Approval, CatalogStep, ComposeResult, FileDetail, FileSummary, Health, Insights, Json, JsonObject, RunDetail, RunEvent, Report, RunSummary, SecretSummary, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowMemory, WorkflowSummary } from "./types.ts";
+import type { AiSettings, AiTestResult, Approval, CatalogStep, ComposeResult, FileDetail, FileSummary, Health, Insights, Json, JsonObject, RunDetail, RunEvent, Report, RunSummary, SecretSummary, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowMemory, WorkflowSummary } from "./types.ts";
 
 /** Error with the HTTP status, so callers can special-case 409 conflicts. */
 export class ApiError extends Error {
@@ -28,6 +28,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 /** All endpoints used by the board. */
 export const api = {
   health: () => request<Health>("GET", "/api/health"),
+  aiSettings: () => request<AiSettings>("GET", "/api/settings/ai"),
+  saveAi: (body: { baseUrl: string; apiKey: string; model: string }) => request<AiSettings>("PUT", "/api/settings/ai", body),
+  testAi: (body: { baseUrl: string; apiKey: string; model: string }) => request<AiTestResult>("POST", "/api/settings/ai/test", body),
+  clearAi: () => request<AiSettings>("DELETE", "/api/settings/ai"),
   steps: () => request<CatalogStep[]>("GET", "/api/steps"),
   workflows: () => request<WorkflowSummary[]>("GET", "/api/workflows"),
   workflow: (id: string) => request<WorkflowDetail>("GET", `/api/workflows/${id}`),

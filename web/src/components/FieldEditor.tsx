@@ -2,6 +2,11 @@
  * Renders one config field from the step catalogue. One generic editor per field kind means
  * new step types get a working inspector without any UI code.
  */
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useState } from "react";
 import type { CatalogField, Json, JsonObject, WorkflowSummary } from "../types.ts";
 
@@ -27,7 +32,7 @@ function JsonField({ value, onChange, id }: { value: Json | undefined; onChange:
   }, [JSON.stringify(value)]);
   return (
     <>
-      <textarea
+      <Textarea
         id={id}
         className="input mono"
         rows={Math.min(14, Math.max(3, text.split("\n").length))}
@@ -51,7 +56,7 @@ function JsonField({ value, onChange, id }: { value: Json | undefined; onChange:
 /** Code editor: monospace textarea where Tab inserts two spaces instead of moving focus. */
 function CodeField({ value, onChange, id }: { value: string; onChange: (v: string) => void; id: string }) {
   return (
-    <textarea
+    <Textarea
       id={id}
       className="input mono code"
       rows={Math.min(18, Math.max(6, value.split("\n").length + 1))}
@@ -81,16 +86,16 @@ function BranchesField({ value, onChange }: { value: Json | undefined; onChange:
     <div className="branches">
       {rows.map((r, i) => (
         <div className="branch-row" key={i}>
-          <input className="input mono" aria-label={`Branch ${i + 1} name`} value={String(r.name ?? "")} onChange={(e) => set(i, "name", e.target.value)} placeholder="name" />
-          <input className="input" aria-label={`Branch ${i + 1} description`} value={String(r.description ?? "")} onChange={(e) => set(i, "description", e.target.value)} placeholder="When to pick it" />
-          <button className="icon-btn" title="Remove branch" aria-label="Remove branch" onClick={() => onChange(rows.filter((_, j) => j !== i))}>
+          <Input className="input mono" aria-label={`Branch ${i + 1} name`} value={String(r.name ?? "")} onChange={(e) => set(i, "name", e.target.value)} placeholder="name" />
+          <Input className="input" aria-label={`Branch ${i + 1} description`} value={String(r.description ?? "")} onChange={(e) => set(i, "description", e.target.value)} placeholder="When to pick it" />
+          <Button variant="ghost" size="icon" className="icon-btn" title="Remove branch" aria-label="Remove branch" onClick={() => onChange(rows.filter((_, j) => j !== i))}>
             ×
-          </button>
+          </Button>
         </div>
       ))}
-      <button className="btn btn-quiet" onClick={() => onChange([...rows, { name: `branch_${rows.length + 1}`, description: "" }])}>
+      <Button variant="ghost" className="btn btn-quiet" onClick={() => onChange([...rows, { name: `branch_${rows.length + 1}`, description: "" }])}>
         Add branch
-      </button>
+      </Button>
       <p className="field-help">The last branch is used when the model's answer doesn't match any name.</p>
     </div>
   );
@@ -116,25 +121,25 @@ export function FieldEditor({ field, value, onChange, workflows, currentWorkflow
     case "boolean":
       return (
         <label className="check">
-          <input type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked)} />
+          <Checkbox checked={value === true} onCheckedChange={(v) => onChange(v === true)} />
           <span>{field.label}</span>
         </label>
       );
     case "number":
-      control = <input id={id} className="input" type="number" value={typeof value === "number" ? value : ""} onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))} />;
+      control = <Input id={id} className="input" type="number" value={typeof value === "number" ? value : ""} onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))} />;
       break;
     case "select":
       control = (
-        <select id={id} className="input" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
+        <NativeSelect id={id} className="input" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
           {(field.options ?? []).map((o) => (
             <option key={o}>{o}</option>
           ))}
-        </select>
+        </NativeSelect>
       );
       break;
     case "workflow":
       control = (
-        <select id={id} className="input" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
+        <NativeSelect id={id} className="input" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
           <option value="">Choose a workflow…</option>
           {workflows
             .filter((w) => w.id !== currentWorkflowId)
@@ -143,19 +148,19 @@ export function FieldEditor({ field, value, onChange, workflows, currentWorkflow
                 {w.name}
               </option>
             ))}
-        </select>
+        </NativeSelect>
       );
       break;
     case "workflowFile":
       control = linkedFiles.length ? (
-        <select id={id} className="input" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
+        <NativeSelect id={id} className="input" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
           <option value="">Choose a file…</option>
           {[...new Set([...linkedFiles, ...(value ? [String(value)] : [])])].map((n) => (
             <option key={n} value={n}>
               {n}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       ) : (
         <p id={id} className="field-help">
           Link a file in the trigger step first.
@@ -163,7 +168,7 @@ export function FieldEditor({ field, value, onChange, workflows, currentWorkflow
       );
       break;
     case "textarea":
-      control = <textarea id={id} className="input" rows={5} value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} />;
+      control = <Textarea id={id} className="input" rows={5} value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} />;
       break;
     case "code":
       control = <CodeField id={id} value={String(value ?? "")} onChange={onChange} />;
@@ -185,7 +190,7 @@ export function FieldEditor({ field, value, onChange, workflows, currentWorkflow
           {others.length === 0 && <p className="field-help">No other workflows yet.</p>}
           {others.map((w) => (
             <label key={w.id} className="check">
-              <input type="checkbox" checked={chosen.includes(w.id)} onChange={(e) => toggle(w.id, e.target.checked)} />
+              <Checkbox checked={chosen.includes(w.id)} onCheckedChange={(v) => toggle(w.id, v === true)} />
               <span>{w.name}</span>
             </label>
           ))}
@@ -197,7 +202,7 @@ export function FieldEditor({ field, value, onChange, workflows, currentWorkflow
     default:
       control = (
         <>
-          <input id={id} className={`input ${field.template ? "mono" : ""}`} value={String(value ?? "")} list={field.suggest ? `${id}-suggest` : undefined} onChange={(e) => onChange(e.target.value)} />
+          <Input id={id} className={`input ${field.template ? "mono" : ""}`} value={String(value ?? "")} list={field.suggest ? `${id}-suggest` : undefined} onChange={(e) => onChange(e.target.value)} />
           {field.suggest === "timezones" && <TimeZoneList id={`${id}-suggest`} />}
         </>
       );

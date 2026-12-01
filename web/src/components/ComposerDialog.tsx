@@ -1,7 +1,11 @@
 /**
- * The Composer: describe a workflow in plain words, a local model drafts it, the validator's
+ * The Composer: describe a workflow in plain words, the model drafts it, the validator's
  * findings go back to the model until it is valid, and the result opens on the board.
  */
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
 import { useState } from "react";
 import { api } from "../api.ts";
 import { useFileLibrary } from "./WorkflowFiles.tsx";
@@ -59,31 +63,31 @@ export function ComposerDialog({ open, health, onClose, onCreated }: Props) {
       wide
       footer={
         <>
-          <button className="btn btn-quiet" onClick={onClose} disabled={busy}>
+          <Button variant="ghost" className="btn btn-quiet" onClick={onClose} disabled={busy}>
             Cancel
-          </button>
-          <button className="btn btn-primary" onClick={() => void compose()} disabled={busy || text.trim().length < 8 || offline}>
-            {busy ? "Drafting on your machine…" : "Draft workflow"}
-          </button>
+          </Button>
+          <Button variant="default" className="btn btn-primary" onClick={() => void compose()} disabled={busy || text.trim().length < 8 || offline}>
+            {busy ? "Drafting…" : "Draft workflow"}
+          </Button>
         </>
       }
     >
       <p className="field-help">
-        A model running on this computer drafts the steps. StepBoard checks the draft, test-runs it on its sample input (live read-only requests included), and sends any problems back to the model, up to three times, before opening it on the board.
+        Your AI model drafts the steps. StepBoard checks the draft, test-runs it on its sample input (live read-only requests included), and sends any problems back to the model, up to three times, before opening it on the board.
       </p>
-      {offline && <p className="issue issue-error">No local model is reachable. Start Ollama (ollama serve) and pull a model, then try again.</p>}
+      {offline && <p className="issue issue-error">No model is reachable. <a href="#/settings" onClick={onClose}>Add an API key in Settings</a>, or start Ollama and pull a model.</p>}
       <div className="field">
         <label htmlFor="compose-text" className="field-label">
           What should happen?
         </label>
-        <textarea id="compose-text" className="input" rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder="When…, then…" disabled={busy} />
+        <Textarea id="compose-text" className="input" rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder="When…, then…" disabled={busy} />
       </div>
       {library.files && library.files.length > 0 && (
         <fieldset className="workflow-checks">
           <legend className="field-label">Files to use</legend>
           {library.files.map((f) => (
             <label key={f.name} className="check">
-              <input type="checkbox" checked={picked.includes(f.name)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, f.name] : p.filter((x) => x !== f.name)))} disabled={busy} />
+              <Checkbox checked={picked.includes(f.name)} onCheckedChange={(v) => setPicked((p) => (v === true ? [...p, f.name] : p.filter((x) => x !== f.name)))} disabled={busy} />
               <span>
                 <code>{f.name}</code> <span className="muted">{f.type.toUpperCase()}</span>
               </span>
@@ -94,9 +98,9 @@ export function ComposerDialog({ open, health, onClose, onCreated }: Props) {
       )}
       <div className="ideas">
         {IDEAS.map((idea) => (
-          <button key={idea} className="idea" onClick={() => setText(idea)} disabled={busy}>
+          <Button variant="plain" key={idea} className="idea" onClick={() => setText(idea)} disabled={busy}>
             {idea}
-          </button>
+          </Button>
         ))}
       </div>
       {models.length > 1 && (
@@ -104,17 +108,17 @@ export function ComposerDialog({ open, health, onClose, onCreated }: Props) {
           <label htmlFor="compose-model" className="field-label">
             Model
           </label>
-          <select id="compose-model" className="input" value={model} onChange={(e) => setModel(e.target.value)} disabled={busy}>
+          <NativeSelect id="compose-model" className="input" value={model} onChange={(e) => setModel(e.target.value)} disabled={busy}>
             <option value="">Default ({health?.ai.composerModel ?? health?.ai.defaultModel})</option>
             {models.map((m) => (
               <option key={m}>{m}</option>
             ))}
-          </select>
+          </NativeSelect>
         </div>
       )}
       {busy && (
         <p className="field-help" role="status">
-          A local model takes 10 to 60 seconds per draft, longer when a repair round is needed.
+          A draft takes up to a minute on a local model, longer when a repair round is needed.
         </p>
       )}
       {error && <p className="issue issue-error">{error}</p>}

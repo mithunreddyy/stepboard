@@ -35,12 +35,12 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { composeWorkflow, filePreview } from "../ai/composer.ts";
-import type { AiProvider } from "../ai/provider.ts";
+import { OpenAICompatibleProvider, type AiProvider } from "../ai/provider.ts";
 import { validateGraph } from "../engine/graph.ts";
 import { autoLayout } from "../engine/layout.ts";
 import type { StepRegistry } from "../engine/step-definition.ts";
 import type { Json, WorkflowGraph } from "../engine/types.ts";
-import type { ApprovalRepo, MemoryRepo, RunRepo, SecretRepo, SeenRepo, SqliteStepCache, TriggerStateRepo, WorkflowRepo } from "../db/repositories.ts";
+import type { ApprovalRepo, MemoryRepo, RunRepo, SecretRepo, SeenRepo, SqliteStepCache, TriggerStateRepo, WorkflowRepo, AiSettings, SettingsRepo } from "../db/repositories.ts";
 import type { TriggerHub } from "../triggers/hub.ts";
 import { toCsv } from "../report/csv.ts";
 import { toLatex } from "../report/latex.ts";
@@ -70,6 +70,9 @@ export interface ApiDeps {
   seen?: SeenRepo;
   triggers?: TriggerHub;
   triggerState?: TriggerStateRepo;
+  settings: SettingsRepo;
+  /** Saves (or with null, forgets) the board's AI settings and switches provider. */
+  saveAi: (value: AiSettings | null) => void;
   /** Path of a TeX engine for report PDFs, or null when none is installed. */
   pdfEngine?: string | null;
   files?: FileRepo;
@@ -105,6 +108,63 @@ function starterGraph(registry: StepRegistry): WorkflowGraph {
   };
 }
 
+/** What the board may know about the AI setup: never the key itself. */
+function aiSettingsView(d: ApiDeps) {
+  const saved = d.settings.ai();
+  return saved
+    ? { source: "saved" as const, baseUrl: saved.baseUrl, model: saved.model, keyTail: saved.apiKey.length > 8 ? saved.apiKey.slice(-4) : saved.apiKey ? "set" : "" }
+    : { source: "environment" as const, baseUrl: "", model: d.ai.defaultModel, keyTail: "" };
+}
+
+/** Reads settings from a request. A stored key is only ever reused for the address it was saved with. */
+function aiSettingsFrom(d: ApiDeps, body: unknown): AiSettings {
+  const b = obj(body);
+  const baseUrl = String(b.baseUrl ?? "").trim().replace(/\/+$/, "");
+  const model = String(b.model ?? "").trim();
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new HttpError(400, "Enter the server address, starting with https://");
+  }
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new HttpError(400, "A key is only sent over https:// (http:// works for this machine)");
+  let apiKey = String(b.apiKey ?? "").trim();
+  const saved = d.settings.ai();
+  if (!apiKey && saved?.apiKey) {
+    if (saved.baseUrl !== baseUrl) throw new HttpError(400, "Enter the key again for the new address");
+    apiKey = saved.apiKey;
+  }
+  return { baseUrl, model, apiKey };
+}
+
+function addAiSettingsRoutes(r: Router, d: ApiDeps): void {
+  r.on("GET", "/api/settings/ai", () => aiSettingsView(d));
+  r.on("PUT", "/api/settings/ai", (req) => {
+    const next = aiSettingsFrom(d, req.body);
+    if (!next.model) throw new HttpError(400, "Choose a model");
+    d.saveAi(next);
+    return aiSettingsView(d);
+  });
+  r.on("DELETE", "/api/settings/ai", () => {
+    d.saveAi(null);
+    return aiSettingsView(d);
+  });
+  // Tries the settings without saving them. With a model named, one tiny chat proves the key works
+  // (some services list their models to anyone).
+  r.on("POST", "/api/settings/ai/test", async (req) => {
+    const next = aiSettingsFrom(d, req.body);
+    const provider = new OpenAICompatibleProvider(next.baseUrl, next.model, next.apiKey);
+    try {
+      const models = await provider.fetchModels();
+      if (next.model) await provider.chat({ prompt: "Reply with the word ok.", signal: AbortSignal.timeout(30_000) });
+      return { ok: true, models, chatted: !!next.model };
+    } catch (err) {
+      return { ok: false, models: [], error: (err as Error).message };
+    }
+  });
+}
+
 /** Writes one SSE frame. */
 function sse(res: ServerResponse, event: string, data: unknown): void {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -120,6 +180,8 @@ export function createApi(d: ApiDeps): Router {
     d.triggers?.sync();
     return value;
   };
+
+  addAiSettingsRoutes(r, d);
 
   r.on("GET", "/api/health", async () => {
     const models = await d.ai.listModels();

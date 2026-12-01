@@ -2,6 +2,8 @@
  * Files in the inspector: the trigger step's "Files this workflow uses" checklist, and the Read
  * file step's Draft fields button and CSV/JSON note.
  */
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import type { FileSummary, Json, StepNode } from "../types.ts";
@@ -35,7 +37,7 @@ export function WorkflowFilesPanel({ linked, onChange }: { linked: string[]; onC
       {files?.length === 0 && <p className="field-help">The library is empty.</p>}
       {files?.map((f) => (
         <label key={f.name} className="check">
-          <input type="checkbox" checked={linked.includes(f.name)} onChange={(e) => onChange(e.target.checked ? [...linked, f.name] : linked.filter((x) => x !== f.name))} />
+          <Checkbox checked={linked.includes(f.name)} onCheckedChange={(v) => onChange(v === true ? [...linked, f.name] : linked.filter((x) => x !== f.name))} />
           <span>
             <code>{f.name}</code> <span className="muted">{f.type.toUpperCase()}</span>
           </span>
@@ -43,7 +45,7 @@ export function WorkflowFilesPanel({ linked, onChange }: { linked: string[]; onC
       ))}
       {missing.map((n) => (
         <label key={n} className="check">
-          <input type="checkbox" checked onChange={() => onChange(linked.filter((x) => x !== n))} />
+          <Checkbox checked onCheckedChange={() => onChange(linked.filter((x) => x !== n))} />
           <span>
             <code>{n}</code> <span className="issue-error">not in the library</span>
           </span>
@@ -82,11 +84,11 @@ export function ReadFileExtras({ step, onSchema }: { step: StepNode; onSchema: (
   };
   return (
     <div className="field">
-      <button className="btn" onClick={() => void draft()} disabled={busy || !describe}>
-        {busy ? "Drafting on your machine…" : "Draft fields from description"}
-      </button>
+      <Button variant="outline" className="btn" onClick={() => void draft()} disabled={busy || !describe}>
+        {busy ? "Drafting…" : "Draft fields from description"}
+      </Button>
       <p className="field-help" role="status">
-        {message ?? (describe ? "Your local model proposes the fields once; every run then asks for exactly those." : "Write what to get out of the file first.")}
+        {message ?? (describe ? "Your AI model proposes the fields once; every run then asks for exactly those." : "Write what to get out of the file first.")}
       </p>
     </div>
   );

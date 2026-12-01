@@ -1,6 +1,9 @@
 /**
  * Approvals inbox: every branch currently paused on a human decision, across all workflows.
  */
+import { BlurFade } from "@/components/ui/blur-fade";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useLive } from "../lib/live.ts";
@@ -43,15 +46,15 @@ function ApprovalCard({ a, onDone }: { a: Approval; onDone: (message: string) =>
         <label className="field-label" htmlFor={`c-${a.runId}-${a.nodeId}`}>
           Comment (optional)
         </label>
-        <input id={`c-${a.runId}-${a.nodeId}`} className="input" value={comment} onChange={(e) => setComment(e.target.value)} />
+        <Input id={`c-${a.runId}-${a.nodeId}`} className="input" value={comment} onChange={(e) => setComment(e.target.value)} />
       </div>
       <div className="row">
-        <button className="btn btn-primary" disabled={busy} onClick={() => void decide("approve")}>
+        <Button variant="default" className="btn btn-primary" disabled={busy} onClick={() => void decide("approve")}>
           Approve
-        </button>
-        <button className="btn" disabled={busy} onClick={() => void decide("reject")}>
+        </Button>
+        <Button variant="outline" className="btn" disabled={busy} onClick={() => void decide("reject")}>
           Reject
-        </button>
+        </Button>
       </div>
     </article>
   );
@@ -87,12 +90,13 @@ export function ApprovalsView({ onCountChange, openMenu }: Props) {
   return (
     <section className="approvals-page">
       <header className="topbar">
-        <button className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
+        <Button variant="ghost" className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
           Workflows
-        </button>
+        </Button>
         <h1 className="page-title">Approvals</h1>
       </header>
       <div className="approvals-body">
+        <BlurFade className="page-stack">
         {note && (
           <p className="note" role="status">
             {note}
@@ -101,9 +105,9 @@ export function ApprovalsView({ onCountChange, openMenu }: Props) {
         {error ? (
           <div>
             <p className="issue issue-error">Couldn't load approvals: {error}</p>
-            <button className="btn" onClick={() => void load()}>
+            <Button variant="outline" className="btn" onClick={() => void load()}>
               Try again
-            </button>
+            </Button>
           </div>
         ) : items === null ? (
           <p role="status">Loading approvals…</p>
@@ -123,6 +127,7 @@ export function ApprovalsView({ onCountChange, openMenu }: Props) {
             />
           ))
         )}
+        </BlurFade>
       </div>
     </section>
   );

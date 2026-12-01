@@ -2,6 +2,8 @@
  * A run's report as a page to read, print or download. Renders the server's report model, so the
  * page and every file say the same thing.
  */
+import { Button } from "@/components/ui/button";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api.ts";
 import { useLive } from "../lib/live.ts";
@@ -54,26 +56,26 @@ function BlockView({ b }: { b: Block }) {
     case "table":
       return (
         <div className="report-table-wrap">
-          <table className="report-table">
-            <thead>
-              <tr>
+          <Table className="report-table">
+            <TableHeader>
+              <TableRow>
                 {b.columns.map((c) => (
-                  <th key={c} scope="col">
+                  <TableHead key={c} scope="col">
                     {c}
-                  </th>
+                  </TableHead>
                 ))}
-              </tr>
-            </thead>
-            <tbody>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {b.rows.map((row, i) => (
-                <tr key={i}>
+                <TableRow key={i}>
                   {row.map((v, j) => (
-                    <td key={j}>{v}</td>
+                    <TableCell key={j}>{v}</TableCell>
                   ))}
-                </tr>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
           {b.total > b.rows.length && (
             <p className="report-empty">
               Showing the first {b.rows.length} of {b.total} rows. The CSV and JSON downloads have every row.
@@ -131,38 +133,38 @@ export function ReportView({ runId, health, openMenu, toggle }: Props) {
     <section className="approvals-page report-page">
       <header className="topbar report-bar">
         {toggle}
-        <button className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
+        <Button variant="ghost" className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
           Workflows
-        </button>
+        </Button>
         {report && (
-          <a className="btn btn-quiet" href={`#/w/${encodeURIComponent(report.workflowId)}`}>
+          <Button asChild variant="ghost"><a href={`#/w/${encodeURIComponent(report.workflowId)}`}>
             Back to the workflow
-          </a>
+          </a></Button>
         )}
         {report?.finished && (
           <nav className="report-downloads" aria-label="Download this report">
             {health?.pdf && (
-              <a className="btn" href={file("pdf")} download>
+              <Button asChild variant="outline"><a href={file("pdf")} download>
                 PDF
-              </a>
+              </a></Button>
             )}
-            <a className="btn" href={file("tex")} download>
+            <Button asChild variant="outline"><a href={file("tex")} download>
               LaTeX
-            </a>
-            <a className="btn" href={file("md")} download>
+            </a></Button>
+            <Button asChild variant="outline"><a href={file("md")} download>
               Markdown
-            </a>
+            </a></Button>
             {hasTable && (
-              <a className="btn" href={file("csv")} download>
+              <Button asChild variant="outline"><a href={file("csv")} download>
                 CSV
-              </a>
+              </a></Button>
             )}
-            <a className="btn" href={file("json")} download>
+            <Button asChild variant="outline"><a href={file("json")} download>
               JSON
-            </a>
-            <button className="btn btn-primary" onClick={() => window.print()}>
+            </a></Button>
+            <Button variant="default" className="btn btn-primary" onClick={() => window.print()}>
               Print
-            </button>
+            </Button>
           </nav>
         )}
       </header>
@@ -170,12 +172,12 @@ export function ReportView({ runId, health, openMenu, toggle }: Props) {
       <div className="report-scroll">
         {error ? (
           <div className="report-doc">
-            <h1 className="serif-heading">{error.status === 404 ? "No such run" : "The report didn't load"}</h1>
+            <h1 className="display-heading">{error.status === 404 ? "No such run" : "The report didn't load"}</h1>
             <p className="muted">{error.status === 404 ? "This run may have been deleted with its workflow." : error.message}</p>
             {error.status !== 404 && (
-              <button className="btn" onClick={() => void load()}>
+              <Button variant="outline" className="btn" onClick={() => void load()}>
                 Try again
-              </button>
+              </Button>
             )}
           </div>
         ) : !report ? (
@@ -208,35 +210,35 @@ export function ReportView({ runId, health, openMenu, toggle }: Props) {
             <section className="report-section">
               <h2>Steps</h2>
               <div className="report-table-wrap">
-                <table className="report-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Step</th>
-                      <th scope="col">Type</th>
-                      <th scope="col">Status</th>
-                      <th scope="col" className="num">
+                <Table className="report-table">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead scope="col">Step</TableHead>
+                      <TableHead scope="col">Type</TableHead>
+                      <TableHead scope="col">Status</TableHead>
+                      <TableHead scope="col" className="num">
                         Time
-                      </th>
-                      <th scope="col">Note</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                      </TableHead>
+                      <TableHead scope="col">Note</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {report.steps.map((s) => (
-                      <tr key={s.id}>
-                        <td>{s.name}</td>
-                        <td className="mono">{s.type}</td>
-                        <td>
+                      <TableRow key={s.id}>
+                        <TableCell>{s.name}</TableCell>
+                        <TableCell className="mono">{s.type}</TableCell>
+                        <TableCell>
                           <span className={`step-status-inline status-${s.status === "running" ? "running" : s.status}`}>
                             <span className="status-dot" aria-hidden />
                             {STEP_STATUS[s.status]}
                           </span>
-                        </td>
-                        <td className="num mono">{s.durationMs === null ? "" : formatMs(s.durationMs)}</td>
-                        <td>{s.error ?? (s.reused ? `Reused from ${s.reused}` : "")}</td>
-                      </tr>
+                        </TableCell>
+                        <TableCell className="num mono">{s.durationMs === null ? "" : formatMs(s.durationMs)}</TableCell>
+                        <TableCell>{s.error ?? (s.reused ? `Reused from ${s.reused}` : "")}</TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
               </div>
             </section>
 

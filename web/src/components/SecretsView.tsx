@@ -2,6 +2,10 @@
  * Secrets page: names of stored secrets, with add, replace and delete. Values are write-only; the
  * server never sends them back, so this page never shows one.
  */
+import { BlurFade } from "@/components/ui/blur-fade";
+import { confirm } from "./Confirm.tsx";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { timeAgo } from "../lib/run-state.ts";
@@ -48,7 +52,7 @@ function SecretForm({ fixedName, onSaved, onCancel }: { fixedName?: string; onSa
           <label className="field-label" htmlFor={`${id}-name`}>
             Name
           </label>
-          <input id={`${id}-name`} className="input mono" value={name} onChange={(e) => setName(e.target.value)} aria-describedby={`${id}-name-help`} autoComplete="off" spellCheck={false} />
+          <Input id={`${id}-name`} className="input mono" value={name} onChange={(e) => setName(e.target.value)} aria-describedby={`${id}-name-help`} autoComplete="off" spellCheck={false} />
           <p className="field-help" id={`${id}-name-help`}>
             Lowercase letters, digits and underscores, for example <code>github_token</code>.
           </p>
@@ -58,17 +62,17 @@ function SecretForm({ fixedName, onSaved, onCancel }: { fixedName?: string; onSa
         <label className="field-label" htmlFor={`${id}-value`}>
           {fixedName ? `New value for ${fixedName}` : "Value"}
         </label>
-        <input id={`${id}-value`} className="input mono" type="password" value={value} onChange={(e) => setValue(e.target.value)} autoComplete="new-password" spellCheck={false} />
+        <Input id={`${id}-value`} className="input mono" type="password" value={value} onChange={(e) => setValue(e.target.value)} autoComplete="new-password" spellCheck={false} />
       </div>
       {error && <p className="field-error">{error}</p>}
       <div className="row">
-        <button className="btn btn-primary" type="submit" disabled={busy}>
+        <Button variant="default" className="btn btn-primary" type="submit" disabled={busy}>
           {fixedName ? "Replace value" : "Save secret"}
-        </button>
+        </Button>
         {onCancel && (
-          <button className="btn btn-quiet" type="button" onClick={onCancel}>
+          <Button variant="ghost" className="btn btn-quiet" type="button" onClick={onCancel}>
             Cancel
-          </button>
+          </Button>
         )}
       </div>
     </form>
@@ -98,7 +102,7 @@ export function SecretsView({ openMenu }: Props) {
 
   /** Deletes after confirmation; runs that read it will fail validation until it is added back. */
   const remove = async (name: string) => {
-    if (!window.confirm(`Delete ${name}? Workflows that read {{ secrets.${name} }} won't run until you add it again.`)) return;
+    if (!(await confirm(`Delete ${name}? Workflows that read {{ secrets.${name} }} won't run until you add it again.`, "Delete secret"))) return;
     try {
       await api.deleteSecret(name);
       setNote(`Deleted ${name}.`);
@@ -111,12 +115,13 @@ export function SecretsView({ openMenu }: Props) {
   return (
     <section className="approvals-page">
       <header className="topbar">
-        <button className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
+        <Button variant="ghost" className="btn btn-quiet menu-btn" onClick={openMenu} aria-label="Open workflow list">
           Workflows
-        </button>
+        </Button>
         <h1 className="page-title">Secrets</h1>
       </header>
       <div className="approvals-body">
+        <BlurFade className="page-stack">
         <p className="muted">
           Use a secret in any step as <code>{"{{ secrets.name }}"}</code>. Values stay on this machine and are replaced with <code>[secret:name]</code> in run history.
         </p>
@@ -128,15 +133,15 @@ export function SecretsView({ openMenu }: Props) {
         {error ? (
           <div className="empty-state">
             <p className="issue issue-error">Couldn't load secrets: {error}</p>
-            <button className="btn" onClick={() => void load()}>
+            <Button variant="outline" className="btn" onClick={() => void load()}>
               Try again
-            </button>
+            </Button>
           </div>
         ) : items === null ? (
           <p role="status">Loading secrets…</p>
         ) : items.length === 0 ? (
           <div className="empty-state">
-            <h2 className="serif-heading">No secrets yet</h2>
+            <h2 className="display-heading">No secrets yet</h2>
             <p>Add one for a token or password a step needs, then read it in a header or body template.</p>
           </div>
         ) : (
@@ -147,12 +152,12 @@ export function SecretsView({ openMenu }: Props) {
                   <code className="secret-name">{s.name}</code>
                   <span className="muted secret-time">updated {timeAgo(s.updatedAt)}</span>
                   <div className="row">
-                    <button className="btn btn-quiet" aria-expanded={replacing === s.name} onClick={() => setReplacing((r) => (r === s.name ? null : s.name))}>
+                    <Button variant="ghost" className="btn btn-quiet" aria-expanded={replacing === s.name} onClick={() => setReplacing((r) => (r === s.name ? null : s.name))}>
                       Replace
-                    </button>
-                    <button className="btn btn-quiet danger-text" onClick={() => void remove(s.name)}>
+                    </Button>
+                    <Button variant="ghost" className="btn btn-quiet danger-text" onClick={() => void remove(s.name)}>
                       Delete
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 {replacing === s.name && (
@@ -179,6 +184,7 @@ export function SecretsView({ openMenu }: Props) {
             }}
           />
         </section>
+        </BlurFade>
       </div>
     </section>
   );

@@ -3,8 +3,9 @@
 A local workflow board. You wire steps on a canvas (code, conditions, HTTP calls, AI prompts,
 human approvals, fan-out), run them, and watch control flow through the wires. AI steps and the
 workflow Composer run on open-source models on your own machine through
-[Ollama](https://ollama.com), so nothing costs money. Fonts and libraries are bundled; the only
-outbound requests are the ones your workflows make.
+[Ollama](https://ollama.com), so nothing costs money. If you can't run a model,
+use your own API key instead (below). Fonts and libraries are bundled; the only outbound requests
+are the ones your workflows make, including to the AI service you choose.
 
 ## What is different here
 
@@ -30,6 +31,27 @@ outbound requests are the ones your workflows make.
   it on its own sample input, and sends any problem back to the model before opening it.
 - **Approvals survive restarts.** A run waiting for a human is rebuilt from its event journal
   when the server starts again.
+
+## AI without Ollama
+
+Open **Settings** in the sidebar, pick OpenRouter, Groq, Google Gemini, OpenAI or any
+OpenAI-compatible address, paste your API key, choose **Load models**, then save. No restart is
+needed, and everyone who installs StepBoard uses their own key. The service bills that key for
+what your workflows send it.
+
+- The key is stored unencrypted in StepBoard's database (`data/stepboard.db`). The board never
+  receives it back, only its last four characters.
+- A saved key is only reused for the address it was saved with, and only sent over HTTPS (plain
+  HTTP is allowed to this machine).
+- A key saved in Settings overrides the environment variables below. **Remove key** goes back.
+
+## When a step fails
+
+- Busy (429), server errors and lost connections are retried twice, honoring `Retry-After`, for AI
+  steps and HTTP `GET`. Other HTTP methods are never repeated unless you set retries yourself.
+- A rejected key or an unknown model is not retried; the run says what to fix, and AI Router fails
+  instead of taking its fallback branch.
+- Missing secrets or files stop a run before any step starts.
 
 ## Run it
 

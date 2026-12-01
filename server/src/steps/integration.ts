@@ -4,6 +4,7 @@
  */
 import { toText } from "../engine/expression.ts";
 import type { StepDefinition } from "../engine/step-definition.ts";
+import { isTransientStatus, retryAfterMs, StepError } from "../engine/step-error.ts";
 import type { Json, JsonObject } from "../engine/types.ts";
 
 /** Response bodies above this size are truncated to keep the journal small. */
@@ -43,12 +44,21 @@ export const httpStep: StepDefinition = {
     if (hasBody && !Object.keys(headers).some((h) => h.toLowerCase() === "content-type")) headers["content-type"] = "application/json";
     if (!Object.keys(headers).some((h) => h.toLowerCase() === "user-agent")) headers["user-agent"] = "StepBoard/1.0";
 
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: hasBody ? (typeof config.body === "string" ? config.body : JSON.stringify(config.body)) : undefined,
-      signal: ctx.signal,
-    });
+    // Only a GET is retried on its own: repeating a POST could send the same thing twice.
+    const safe = method === "GET";
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method,
+        headers,
+        body: hasBody ? (typeof config.body === "string" ? config.body : JSON.stringify(config.body)) : undefined,
+        signal: ctx.signal,
+      });
+    } catch (err) {
+      if (ctx.signal.aborted) throw err;
+      const cause = (err as { cause?: { code?: string } }).cause?.code;
+      throw new StepError(`${method} ${url} could not connect${cause ? ` (${cause})` : ""}`, { transient: safe });
+    }
     let text = await res.text();
     if (text.length > MAX_BODY_CHARS) {
       ctx.log(`Body truncated from ${text.length} characters`);
@@ -61,7 +71,7 @@ export const httpStep: StepDefinition = {
       /* not JSON: keep text */
     }
     ctx.log(`${method} ${url} → ${res.status}`);
-    if (!res.ok && config.allowAnyStatus !== true) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    if (!res.ok && config.allowAnyStatus !== true) throw new StepError(`HTTP ${res.status} ${res.statusText}`, { status: res.status, transient: safe && isTransientStatus(res.status), retryAfterMs: retryAfterMs(res.headers) });
     return { output: { status: res.status, ok: res.ok, headers: Object.fromEntries(res.headers.entries()), body } };
   },
 };

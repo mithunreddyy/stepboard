@@ -157,3 +157,19 @@ export const CloseIcon = (p: IconProps) => (
     <path d="M4 4l8 8M12 4l-8 8" />
   </Svg>
 );
+
+/**
+ * The StepBoard mark (Switchback), in its 16 to 24 px cut: a port, one wire that turns back twice to
+ * draw an S, and the card it lands in. Colors come from the board tokens.
+ */
+export const BrandMark = ({ size = 20 }: IconProps) => (
+  <svg className="brand-mark" width={size} height={size} viewBox="0 0 32 32" fill="none" stroke="var(--ink)" strokeWidth="2.9" aria-hidden focusable="false">
+    <g transform="translate(-0.45 0.9)">
+      <path d="M6.5 25H21a4.5 4.5 0 0 0 0-9H11a4.5 4.5 0 0 1 0-9H22" />
+      <circle cx="4.6" cy="25" r="3" fill="var(--ink)" stroke="none" />
+      <rect x="23.45" y="4.95" width="5.1" height="4.1" rx="1.15" />
+    </g>
+  </svg>
+);
+
+export { Settings2 as SettingsIcon } from "lucide-react";

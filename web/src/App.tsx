@@ -9,6 +9,9 @@ import { ApprovalsView } from "./components/ApprovalsView.tsx";
 import { ComposerDialog } from "./components/ComposerDialog.tsx";
 import { ReportView } from "./components/ReportView.tsx";
 import { SecretsView } from "./components/SecretsView.tsx";
+import { SettingsView } from "./components/SettingsView.tsx";
+import { ConfirmHost } from "./components/Confirm.tsx";
+import { MotionConfig } from "motion/react";
 import { FilesView } from "./components/FilesView.tsx";
 import { Sidebar, SidebarToggle } from "./components/Sidebar.tsx";
 import { Workspace } from "./components/Workspace.tsx";
@@ -17,13 +20,14 @@ import { useMediaQuery } from "./lib/media.ts";
 import type { CatalogStep, Health, WorkflowSummary } from "./types.ts";
 
 /** Parsed hash route. */
-type Route = { view: "board"; id: string | null } | { view: "approvals" } | { view: "secrets" } | { view: "files" } | { view: "report"; runId: string };
+type Route = { view: "board"; id: string | null } | { view: "approvals" } | { view: "secrets" } | { view: "files" } | { view: "settings" } | { view: "report"; runId: string };
 
 /** Reads the current route from `#/w/<id>`, `#/approvals` or `#/secrets`. */
 function readRoute(): Route {
   const h = window.location.hash;
   if (h.startsWith("#/approvals")) return { view: "approvals" };
   if (h.startsWith("#/secrets")) return { view: "secrets" };
+  if (h.startsWith("#/settings")) return { view: "settings" };
   if (h.startsWith("#/files")) return { view: "files" };
   const report = /^#\/runs\/([\w-]+)\/report/.exec(h);
   if (report) return { view: "report", runId: report[1]! };
@@ -154,6 +158,8 @@ export function App() {
   const main = useMemo(() => {
     if (route.view === "approvals") return <ApprovalsView onCountChange={setPendingStable} openMenu={() => setDrawer(true)} />;
     if (route.view === "secrets") return <SecretsView openMenu={() => setDrawer(true)} />;
+    if (route.view === "settings")
+      return <SettingsView health={health} openMenu={() => setDrawer(true)} onChanged={() => void api.health().then(setHealth).catch(() => undefined)} />;
     if (route.view === "files") return <FilesView openMenu={() => setDrawer(true)} />;
     if (route.view === "report") return <ReportView runId={route.runId} health={health} openMenu={() => setDrawer(true)} />;
     if (!ready || !currentId)
@@ -161,12 +167,12 @@ export function App() {
         <div className="workspace-message">
           {loadError ? (
             <>
-              <h2 className="serif-heading">The server isn't answering</h2>
+              <h2 className="display-heading">The server isn't answering</h2>
               <p>Start it with npm run dev, then reload this page.</p>
             </>
           ) : workflows?.length === 0 ? (
             <>
-              <h2 className="serif-heading">An empty board</h2>
+              <h2 className="display-heading">An empty board</h2>
               <p>Describe a workflow or start a blank one from the left.</p>
             </>
           ) : (
@@ -198,6 +204,7 @@ export function App() {
   }, [route, ready, currentId, catalog, workflows, loadError, refreshList, loadAll, openWorkflow, notify, setPendingStable, health]);
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className={`app ${collapsed ? "is-collapsed" : ""}`}>
       {collapsed && isDesktop && (
         <div ref={toggleButton} className="sidebar-toggle-slot">
@@ -227,6 +234,11 @@ export function App() {
           setDrawer(false);
           setPeek(false);
         }}
+        onSettings={() => {
+          window.location.hash = "#/settings";
+          setDrawer(false);
+          setPeek(false);
+        }}
         onFiles={() => {
           window.location.hash = "#/files";
           setDrawer(false);
@@ -248,7 +260,6 @@ export function App() {
         }}
         onRetry={() => void loadAll()}
       />
-      {drawer && <div className="scrim" onClick={() => setDrawer(false)} aria-hidden />}
       <main className="main">{main}</main>
       <ComposerDialog
         open={composer}
@@ -273,6 +284,8 @@ export function App() {
       <div className="toast-region" aria-live="polite">
         {toast && <div className="toast">{toast}</div>}
       </div>
+      <ConfirmHost />
     </div>
+    </MotionConfig>
   );
 }

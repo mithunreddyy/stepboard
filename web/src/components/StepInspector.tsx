@@ -2,6 +2,9 @@
  * Right-hand inspector for the selected step: name, generated form fields, retry/error policy,
  * caching, and validation problems.
  */
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import type { CatalogStep, Issue, Json, JsonObject, StepNode, TriggerStatus, WorkflowSummary } from "../types.ts";
 import { FieldEditor } from "./FieldEditor.tsx";
 import { MemoryPanel } from "./MemoryPanel.tsx";
@@ -40,7 +43,7 @@ export function StepInspector({ step, def, issues, workflows, workflowId, onChan
         <label className="field-label" htmlFor="step-name">
           Name
         </label>
-        <input id="step-name" className="input input-title" value={step.name} onChange={(e) => onChange({ ...step, name: e.target.value })} />
+        <Input id="step-name" className="input input-title" value={step.name} onChange={(e) => onChange({ ...step, name: e.target.value })} />
         <p className="field-help">
           Other steps read this one as <code>{`{{ steps.${step.id} }}`}</code>
         </p>
@@ -73,31 +76,33 @@ export function StepInspector({ step, def, issues, workflows, workflowId, onChan
             <label className="field-label" htmlFor="retry-attempts">
               Retries
             </label>
-            <input
+            <Input
               id="retry-attempts"
               className="input input-narrow"
               type="number"
               min={0}
               max={5}
-              value={step.retry?.attempts ?? 0}
-              onChange={(e) => onChange({ ...step, retry: { attempts: Math.min(5, Math.max(0, Number(e.target.value) || 0)), backoffMs: step.retry?.backoffMs ?? 1000 } })}
+              value={step.retry?.attempts ?? ""}
+              placeholder="Auto"
+              onChange={(e) => onChange({ ...step, retry: e.target.value === "" ? undefined : { attempts: Math.min(5, Math.max(0, Number(e.target.value) || 0)), backoffMs: step.retry?.backoffMs ?? 1000 } })}
             />
             <label className="field-label" htmlFor="retry-backoff">
               First wait (ms)
             </label>
-            <input
+            <Input
               id="retry-backoff"
               className="input input-narrow"
               type="number"
               min={100}
               step={100}
               value={step.retry?.backoffMs ?? 1000}
-              onChange={(e) => onChange({ ...step, retry: { attempts: step.retry?.attempts ?? 0, backoffMs: Math.max(100, Number(e.target.value) || 1000) } })}
+              onChange={(e) => onChange({ ...step, retry: { attempts: step.retry?.attempts ?? 2, backoffMs: Math.max(100, Number(e.target.value) || 1000) } })}
             />
           </div>
+          <p className="field-help">Left on Auto, temporary failures (busy, server error, no connection) are retried twice.</p>
           <p className="field-help">Each retry waits twice as long as the one before, with a little randomness.</p>
           <label className="check">
-            <input type="checkbox" checked={step.onError === "continue"} onChange={(e) => onChange({ ...step, onError: e.target.checked ? "continue" : "stop" })} />
+            <Checkbox checked={step.onError === "continue"} onCheckedChange={(v) => onChange({ ...step, onError: v === true ? "continue" : "stop" })} />
             <span>
               Keep going on failure. The step outputs <code>{"{ error: { message } }"}</code> instead of stopping the run.
             </span>
@@ -107,16 +112,16 @@ export function StepInspector({ step, def, issues, workflows, workflowId, onChan
 
       {PURE.has(step.type) && (
         <label className="check">
-          <input type="checkbox" checked={step.cache !== false} onChange={(e) => onChange({ ...step, cache: e.target.checked ? undefined : false })} />
+          <Checkbox checked={step.cache !== false} onCheckedChange={(v) => onChange({ ...step, cache: v === true ? undefined : false })} />
           <span>Reuse the previous result when inputs are unchanged</span>
         </label>
       )}
       {CONFIG_CACHED.has(step.type) && <p className="field-help">Turn on caching above to replay identical calls for free.</p>}
 
       {step.type !== "trigger" && (
-        <button className="btn btn-danger" onClick={onDelete}>
+        <Button variant="destructive" className="btn btn-danger" onClick={onDelete}>
           Delete step
-        </button>
+        </Button>
       )}
     </div>
   );

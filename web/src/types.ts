@@ -92,6 +92,20 @@ export interface Insights {
 }
 
 /** GET /api/health. */
+export interface AiSettings {
+  source: "saved" | "environment";
+  baseUrl: string;
+  model: string;
+  keyTail: string;
+}
+
+export interface AiTestResult {
+  ok: boolean;
+  models: string[];
+  chatted?: boolean;
+  error?: string;
+}
+
 export interface Health {
   ok: boolean;
   ai: { provider: string; defaultModel: string; composerModel: string; reachable: boolean; models: string[] };

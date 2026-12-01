@@ -2,6 +2,7 @@
  * The custom React Flow node: one card per step. Run state, validation issues and the
  * critical-path flag come from BoardContext so overlays never mutate React Flow's node objects.
  */
+import { Button } from "@/components/ui/button";
 import { Handle, NodeToolbar, Position, type NodeProps } from "@xyflow/react";
 import { createContext, memo, useContext } from "react";
 import { handlesFor, type StepFlowNode } from "../lib/graph.ts";
@@ -74,18 +75,18 @@ function StepCardInner({ data, selected }: NodeProps<StepFlowNode>) {
     <div className={classes}>
       <NodeToolbar isVisible={selected && step.type !== "trigger"} position={Position.Top} offset={10} className="card-toolbar" aria-label={`${step.name} actions`}>
         {overlay.actions.fork && step.type !== "trigger" && (
-          <button className="icon-btn" aria-label="Re-run from this step" title="Re-run from this step, reusing everything before it" onClick={() => overlay.actions.fork?.(step.id)}>
+          <Button variant="ghost" size="icon" className="icon-btn" aria-label="Re-run from this step" title="Re-run from this step, reusing everything before it" onClick={() => overlay.actions.fork?.(step.id)}>
             <RerunIcon />
-          </button>
+          </Button>
         )}
         {step.type !== "trigger" && (
           <>
-            <button className="icon-btn" aria-label="Duplicate step" title="Duplicate" onClick={() => overlay.actions.duplicate(step.id)}>
+            <Button variant="ghost" size="icon" className="icon-btn" aria-label="Duplicate step" title="Duplicate" onClick={() => overlay.actions.duplicate(step.id)}>
               <CopyIcon />
-            </button>
-            <button className="icon-btn icon-danger" aria-label="Delete step" title="Delete" onClick={() => overlay.actions.remove(step.id)}>
+            </Button>
+            <Button variant="ghost" size="icon" className="icon-btn icon-danger" aria-label="Delete step" title="Delete" onClick={() => overlay.actions.remove(step.id)}>
               <TrashIcon />
-            </button>
+            </Button>
           </>
         )}
       </NodeToolbar>

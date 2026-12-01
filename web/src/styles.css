@@ -1,4 +1,49 @@
 /* StepBoard board styles. Direction, tokens and measured contrast live in docs/DESIGN.md. */
+@import "tailwindcss";
+
+/* shadcn/ui reads these names; each one points at a StepBoard token, which already follows the OS theme. */
+@theme inline {
+  --color-background: var(--surface);
+  --color-foreground: var(--ink);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--surface);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--ink);
+  --color-primary-foreground: var(--on-ink);
+  --color-secondary: var(--surface-2);
+  --color-secondary-foreground: var(--ink);
+  --color-muted: var(--surface-2);
+  --color-muted-foreground: var(--ink-2);
+  --color-accent: var(--surface-2);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--fail);
+  --color-border: var(--hairline-strong);
+  --color-input: var(--edge);
+  --color-ring: var(--signal-ink);
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+  --radius-sm: 4px;
+  --radius-md: var(--r-ctl);
+  --radius-lg: var(--r-card);
+  --radius-xl: var(--r-card);
+}
+
+/* Tailwind draws borders in the text colour unless told otherwise. */
+@layer base {
+  button:not(:disabled),
+  select:not(:disabled),
+  [role="button"] {
+    cursor: pointer;
+  }
+  *,
+  ::before,
+  ::after {
+    border-color: var(--hairline-strong);
+  }
+}
+
+@layer components {
 
 :root {
   --board: #f5f3ee;
@@ -28,7 +73,6 @@
   --shadow-float: 0 1px 2px rgb(26 25 23 / 0.06), 0 8px 28px rgb(26 25 23 / 0.1);
   --shadow-island: 0 1px 2px rgb(26 25 23 / 0.05), 0 3px 10px rgb(26 25 23 / 0.06);
   --font: "Instrument Sans", system-ui, sans-serif;
-  --serif: "Instrument Serif", Georgia, serif;
   --mono: "IBM Plex Mono", ui-monospace, monospace;
   --r-ctl: 6px;
   --r-card: 10px;
@@ -70,9 +114,7 @@
 * {
   box-sizing: border-box;
 }
-html,
-body,
-#root {
+html, body, #root {
   height: 100%;
   margin: 0;
 }
@@ -82,15 +124,11 @@ body {
   background: var(--board);
   -webkit-font-smoothing: antialiased;
 }
-code,
-.mono {
+code, .mono {
   font-family: var(--mono);
   font-size: 0.92em;
 }
-h1,
-h2,
-h3,
-h4 {
+h1, h2, h3, h4 {
   margin: 0;
   line-height: 1.25;
 }
@@ -98,7 +136,7 @@ button {
   font: inherit;
   color: inherit;
 }
-a {
+a:not([data-slot]) {
   color: var(--signal-ink);
 }
 :focus-visible {
@@ -108,9 +146,10 @@ a {
 .muted {
   color: var(--ink-2);
 }
-/* The one serif moment per screen: workflow titles and empty-state headings. */
-.serif-heading {
-  font: 400 22px/1.2 var(--serif);
+/* The one display moment per screen: workflow titles, dialog titles and empty-state headings. */
+.display-heading {
+  font: 600 19px/1.2 var(--font);
+  letter-spacing: -0.01em;
   color: var(--ink);
   letter-spacing: 0.005em;
 }
@@ -146,8 +185,10 @@ a {
   min-height: 36px;
 }
 .brand-name {
-  font-weight: 700;
-  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 700 15px var(--font);
   letter-spacing: -0.01em;
 }
 .side-group {
@@ -168,8 +209,10 @@ a {
   font-weight: 500;
   cursor: pointer;
 }
+@media (hover: hover) {
 .side-item:hover {
   background: var(--surface-2);
+}
 }
 .side-item.is-current {
   background: var(--surface);
@@ -266,8 +309,10 @@ a {
   text-align: left;
   cursor: pointer;
 }
+@media (hover: hover) {
 .wf-item:hover {
   background: var(--surface-2);
+}
 }
 .wf-item.is-current {
   background: var(--surface);
@@ -369,7 +414,7 @@ a {
 }
 .sidebar-toggle {
   position: relative;
-  display: inline-flex;
+  display: inline-flex !important;
   align-items: center;
   justify-content: center;
   background: var(--chrome);
@@ -388,27 +433,13 @@ a {
   font-weight: 700;
   line-height: 15px;
 }
-.drawer-close,
-.menu-btn,
-.sheet-close,
-.sheet-bar {
-  display: none;
+.drawer-close, .menu-btn, .sheet-close, .sheet-bar {
+  display: none !important;
 }
 
 /* Buttons and inputs */
-.btn {
-  border: 1px solid var(--hairline-strong);
-  background: var(--surface);
-  border-radius: var(--r-ctl);
-  padding: 6px 12px;
-  min-height: 36px;
-  cursor: pointer;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.btn:hover {
-  border-color: var(--edge);
-}
+
+
 /* Links dressed as buttons (downloads, Report, Back) read as buttons, not inline links. */
 a.btn {
   display: inline-flex;
@@ -419,27 +450,11 @@ a.btn {
 a.btn-primary {
   color: var(--on-ink);
 }
-.btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.btn-primary {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--on-ink);
-}
-.btn-primary:hover {
-  background: var(--ink-hover);
-  border-color: var(--ink-hover);
-}
-.btn-quiet {
-  background: transparent;
-  border-color: transparent;
-}
-.btn-quiet:hover {
-  background: var(--surface-2);
-  border-color: transparent;
-}
+
+
+
+
+
 .btn-quiet.is-on {
   background: var(--surface);
   border-color: var(--hairline-strong);
@@ -449,31 +464,10 @@ a.btn-primary {
   color: var(--fail);
   border-color: transparent;
 }
-.btn-danger {
-  background: transparent;
-  color: var(--fail);
-  border-color: var(--fail);
-}
-.icon-btn {
-  border: 0;
-  background: transparent;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--r-ctl);
-  font-size: 20px;
-  line-height: 1;
-  cursor: pointer;
-  color: var(--ink-2);
-}
-.icon-btn:hover {
-  background: var(--surface-2);
-  color: var(--ink);
-}
-.icon-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-  background: transparent;
-}
+
+
+
+
 .icon-btn:has(svg) {
   display: inline-flex;
   align-items: center;
@@ -483,40 +477,18 @@ a.btn-primary {
   background: var(--surface-2);
   color: var(--ink);
 }
+@media (hover: hover) {
 .icon-danger:hover {
   background: var(--fail-soft);
   color: var(--fail);
 }
-.btn-cancel {
-  background: var(--fail-soft);
-  color: var(--fail);
-  border-color: transparent;
 }
-.btn-cancel:hover {
-  border-color: var(--fail);
-}
-.btn:has(svg) {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.input {
-  width: 100%;
-  border: 1px solid var(--edge);
-  background: var(--surface);
-  color: var(--ink);
-  border-radius: var(--r-ctl);
-  padding: 7px 9px;
-  font: inherit;
-  min-height: 36px;
-}
-.input::placeholder {
-  color: var(--ink-2);
-}
-textarea.input {
-  resize: vertical;
-  line-height: 1.5;
-}
+
+
+
+
+
+
 .input.code {
   tab-size: 2;
   white-space: pre;
@@ -569,49 +541,12 @@ textarea.input {
 .menu {
   position: relative;
 }
-.menu-list {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 30;
-  min-width: 220px;
-  list-style: none;
-  margin: 0;
-  padding: 4px;
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-card);
-  box-shadow: var(--shadow-float);
-  animation: rise 0.15s ease-out;
-}
-.menu-item {
-  width: 100%;
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  align-items: center;
-  text-align: left;
-  border: 0;
-  background: none;
-  border-radius: var(--r-ctl);
-  padding: 8px 10px;
-  min-height: 36px;
-  cursor: pointer;
-}
-.menu-item:hover,
-.menu-item:focus-visible {
-  background: var(--surface-2);
-}
-.menu-item:focus-visible {
-  outline-offset: -2px;
-}
-.menu-item.is-danger {
-  color: var(--fail);
-}
-.menu-check {
-  font-size: 12px;
-  color: var(--ink-2);
-}
+
+
+
+
+
+
 
 /* Workspace */
 .workspace {
@@ -645,7 +580,8 @@ textarea.input {
   flex-wrap: wrap;
 }
 .title-input {
-  font: 400 24px/1.15 var(--serif);
+  font: 600 20px/1.2 var(--font);
+  letter-spacing: -0.01em;
   color: var(--ink);
   border: 1px solid transparent;
   background: transparent;
@@ -654,11 +590,14 @@ textarea.input {
   min-width: 120px;
   flex: 0 1 380px;
 }
+@media (hover: hover) {
 .title-input:hover {
   border-color: var(--hairline-strong);
 }
+}
 .page-title {
-  font: 400 24px/1.15 var(--serif);
+  font: 600 20px/1.2 var(--font);
+  letter-spacing: -0.01em;
 }
 .save-state {
   font-size: 12.5px;
@@ -705,8 +644,7 @@ textarea.input {
  * Floating islands: the board's controls sit on it in small white islands instead of a toolbar
  * strip, so the board runs edge to edge. The rows ignore the pointer; only the islands take it.
  */
-.board-top,
-.board-bottom {
+.board-top, .board-bottom {
   position: absolute;
   left: 12px;
   right: 12px;
@@ -774,9 +712,11 @@ textarea.input {
   color: var(--ink-2);
   cursor: pointer;
 }
+@media (hover: hover) {
 .zoom-level:hover {
   background: var(--surface-2);
   color: var(--ink);
+}
 }
 .island-command {
   grid-column: 2;
@@ -800,8 +740,10 @@ textarea.input {
   display: inline-flex;
   align-items: center;
 }
+@media (hover: hover) {
 .run-chip:hover .pill {
   box-shadow: 0 0 0 1px currentColor;
+}
 }
 
 /* Toolbar over the selected card: re-run, duplicate, delete. */
@@ -847,32 +789,14 @@ textarea.input {
 }
 
 /*
- * Wires. Control that flowed gets a highlighter stroke under an ink hairline; a branch not taken
- * thins to a dashed line. The signal color appears nowhere else on the board.
+ * Wires. Control that flowed turns to ink, a running wire moves, and a branch not taken thins to a
+ * dashed line.
  */
 .react-flow__edge path.react-flow__edge-path {
   stroke: var(--edge);
   stroke-width: 1.25;
 }
-.wire-highlight {
-  fill: none;
-  stroke: transparent;
-  stroke-width: 12;
-  stroke-linecap: round;
-  pointer-events: none;
-}
-.react-flow__edge.edge-live .wire-highlight,
-.react-flow__edge.edge-active .wire-highlight {
-  stroke: var(--signal);
-  stroke-opacity: 0.34;
-}
-.react-flow__edge.edge-active .wire-highlight {
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-  animation: draw 0.7s ease-out forwards;
-}
-.react-flow__edge.edge-live path.react-flow__edge-path,
-.react-flow__edge.edge-active path.react-flow__edge-path {
+.react-flow__edge.edge-live path.react-flow__edge-path, .react-flow__edge.edge-active path.react-flow__edge-path {
   stroke: var(--ink);
   stroke-width: 1.5;
 }
@@ -889,11 +813,6 @@ textarea.input {
 .react-flow__edge.selected path.react-flow__edge-path {
   stroke: var(--signal-ink);
   stroke-width: 2;
-}
-@keyframes draw {
-  to {
-    stroke-dashoffset: 0;
-  }
 }
 
 /* Step card */
@@ -1032,15 +951,11 @@ textarea.input {
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
-.status-failed .status-dot,
-.status-cancelled .status-dot {
+.status-failed .status-dot, .status-cancelled .status-dot {
   background: none;
   border-radius: 0;
 }
-.status-failed .status-dot::before,
-.status-failed .status-dot::after,
-.status-cancelled .status-dot::before,
-.status-cancelled .status-dot::after {
+.status-failed .status-dot::before, .status-failed .status-dot::after, .status-cancelled .status-dot::before, .status-cancelled .status-dot::after {
   content: "";
   position: absolute;
   left: 4px;
@@ -1050,8 +965,7 @@ textarea.input {
   background: currentColor;
   transform: rotate(45deg);
 }
-.status-failed .status-dot::after,
-.status-cancelled .status-dot::after {
+.status-failed .status-dot::after, .status-cancelled .status-dot::after {
   transform: rotate(-45deg);
 }
 .status-waiting .status-dot {
@@ -1062,13 +976,11 @@ textarea.input {
   background: linear-gradient(90deg, currentColor 50%, transparent 50%);
   border: 1.5px solid currentColor;
 }
-.status-skipped .status-dot,
-.status-pending .status-dot {
+.status-skipped .status-dot, .status-pending .status-dot {
   height: 2px;
   border-radius: 1px;
 }
-.is-replayed .status-done .status-dot,
-.status-done.is-replayed .status-dot {
+.is-replayed .status-done .status-dot, .status-done.is-replayed .status-dot {
   width: 10px;
   height: 10px;
   margin: 0;
@@ -1085,15 +997,13 @@ textarea.input {
 .step-card.is-replayed .status-done {
   color: var(--replay);
 }
-.status-failed,
-.status-cancelled {
+.status-failed, .status-cancelled {
   color: var(--fail);
 }
 .status-waiting {
   color: var(--wait);
 }
-.status-skipped,
-.status-pending {
+.status-skipped, .status-pending {
   color: var(--ink-2);
 }
 .branch-list {
@@ -1132,10 +1042,15 @@ textarea.input {
 .port-branch {
   right: -6px;
 }
-.react-flow__handle.connectingto,
+.react-flow__handle.connectingto {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+@media (hover: hover) {
 .react-flow__handle:hover {
   border-color: var(--ink);
   background: var(--ink);
+}
 }
 
 .scrub-pos {
@@ -1178,19 +1093,17 @@ textarea.input {
     transform 0.15s ease;
 }
 .inspector .sheet-close {
-  display: inline-flex;
+  display: inline-flex !important;
   margin-left: auto;
   align-items: center;
   justify-content: center;
 }
 /* An open inspector covers the right side: the minimap steps aside and the islands make room. */
-.board-area:has(.inspector.is-open) .minimap,
-.workspace-main:has(.console-dock) .minimap {
+.board-area:has(.inspector.is-open) .minimap, .workspace-main:has(.console-dock) .minimap {
   display: none;
 }
 @media (min-width: 1100px) {
-  .board-area:has(.inspector.is-open) .board-top,
-  .board-area:has(.inspector.is-open) .board-bottom {
+  .board-area:has(.inspector.is-open) .board-top, .board-area:has(.inspector.is-open) .board-bottom {
     right: 396px;
   }
 }
@@ -1320,8 +1233,10 @@ textarea.input {
   cursor: pointer;
   min-height: 44px;
 }
+@media (hover: hover) {
 .run-row:hover {
   border-color: var(--edge);
+}
 }
 .run-row-time {
   font: 12px var(--mono);
@@ -1338,14 +1253,11 @@ textarea.input {
   background: var(--done-soft);
   color: var(--done);
 }
-.pill-failed,
-.pill-interrupted,
-.pill-cancelled {
+.pill-failed, .pill-interrupted, .pill-cancelled {
   background: var(--fail-soft);
   color: var(--fail);
 }
-.pill-running,
-.pill-queued {
+.pill-running, .pill-queued {
   background: var(--surface-2);
   color: var(--ink);
 }
@@ -1404,9 +1316,13 @@ textarea.input {
   cursor: pointer;
   min-height: 36px;
 }
-.timeline-row:hover,
 .timeline-row.is-current {
   background: var(--surface-2);
+}
+@media (hover: hover) {
+.timeline-row:hover {
+  background: var(--surface-2);
+}
 }
 .timeline-row .timeline-name {
   color: var(--ink);
@@ -1416,50 +1332,14 @@ textarea.input {
 }
 
 /* Dialog */
-.dialog {
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-card);
-  background: var(--surface);
-  color: var(--ink);
-  padding: 0;
-  width: min(520px, calc(100vw - 32px));
-  max-height: calc(100dvh - 48px);
-  box-shadow: var(--shadow-float);
-}
-.dialog[open] {
-  display: flex;
-  flex-direction: column;
-  animation: rise 0.15s ease-out;
-}
-.dialog-wide {
-  width: min(760px, calc(100vw - 32px));
-}
-.dialog::backdrop {
-  background: var(--backdrop);
-}
-.dialog-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 14px 14px 12px 20px;
-  border-bottom: 1px solid var(--hairline);
-}
-.dialog-head h2 {
-  font: 400 22px/1.2 var(--serif);
-}
-.dialog-body {
-  padding: 16px 20px;
-  overflow-y: auto;
-  display: grid;
-  gap: 14px;
-}
-.dialog-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 20px;
-  border-top: 1px solid var(--hairline);
-}
+
+
+
+
+
+
+
+
 .palette {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -1488,8 +1368,10 @@ textarea.input {
   display: grid;
   gap: 2px;
 }
+@media (hover: hover) {
 .palette-item:hover {
   border-color: var(--ink);
+}
 }
 .palette-item span {
   font-size: 12.5px;
@@ -1509,9 +1391,11 @@ textarea.input {
   font-size: 13px;
   color: var(--ink-2);
 }
+@media (hover: hover) {
 .idea:hover {
   color: var(--ink);
   border-color: var(--ink);
+}
 }
 
 /* Approvals page */
@@ -1627,7 +1511,8 @@ textarea.input {
   padding: 48px 56px 56px;
 }
 .report-title h1 {
-  font: 400 36px/1.1 var(--serif);
+  font: 600 30px/1.1 var(--font);
+  letter-spacing: -0.01em;
 }
 .report-title p {
   margin: 6px 0 0;
@@ -1764,32 +1649,15 @@ textarea.input {
 
 /* Tablet: the workflow list becomes a drawer and the inspector docks to the right. */
 @media (max-width: 1099px) {
-  .app,
-  .app.is-collapsed {
+  .app, .app.is-collapsed {
     grid-template-columns: 1fr;
   }
   .sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    width: min(300px, 86vw);
-    z-index: 40;
-    transform: translateX(-100%);
-    transition: transform 0.2s ease;
+    height: 100%;
+    border: 0;
   }
-  .sidebar.is-open {
-    transform: none;
-    box-shadow: var(--shadow-float);
-  }
-  .scrim {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: var(--backdrop);
-    z-index: 30;
-  }
-  .drawer-close,
-  .menu-btn {
-    display: inline-flex;
+  .drawer-close, .menu-btn {
+    display: inline-flex !important;
     align-items: center;
     justify-content: center;
   }
@@ -1809,7 +1677,7 @@ textarea.input {
     transition: none;
   }
   .inspector .sheet-close {
-    display: none;
+    display: none !important;
   }
   /* The board column is narrow here; the minimap would sit under the command island. */
   .minimap {
@@ -1841,26 +1709,16 @@ textarea.input {
     flex-wrap: nowrap;
     justify-content: flex-end;
   }
-  .btn,
-  .icon-btn,
-  .input {
-    min-height: 44px;
-  }
-  .icon-btn {
-    width: 44px;
-    height: 44px;
-  }
-  .menu-item,
-  .side-item,
-  .wf-item,
-  .side-search {
+  
+  
+  .side-item, .wf-item, .side-search {
     min-height: 44px;
   }
   .board-area {
     grid-template-columns: 1fr;
   }
   .island-zoom {
-    display: none;
+    display: none !important;
   }
   .board-top .island-title {
     flex: 1 1 100%;
@@ -1893,10 +1751,10 @@ textarea.input {
     transition: transform 0.2s ease;
   }
   .inspector .sheet-close {
-    display: inline-flex;
+    display: inline-flex !important;
   }
   .sheet-bar {
-    display: flex;
+    display: flex !important;
     gap: 8px;
     padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
     background: var(--chrome);
@@ -1905,8 +1763,7 @@ textarea.input {
   .sheet-bar .btn {
     flex: 1;
   }
-  .island .icon-btn,
-  .card-toolbar .icon-btn {
+  .island .icon-btn, .card-toolbar .icon-btn {
     width: 44px;
     height: 44px;
   }
@@ -1923,12 +1780,7 @@ textarea.input {
     grid-column: 1 / -1;
     grid-row: 2;
   }
-  .dialog-body,
-  .dialog-head,
-  .dialog-foot {
-    padding-left: 14px;
-    padding-right: 14px;
-  }
+  
 }
 
 /* Printing a report gives a clean black-on-white document, whatever the screen theme. */
@@ -1945,20 +1797,12 @@ textarea.input {
     --wait: #000;
     --replay: #000;
   }
-  body,
-  .app,
-  .main {
+  body, .app, .main {
     display: block;
     height: auto;
     background: #fff;
   }
-  .sidebar,
-  .topbar,
-  .scrim,
-  .toast-region,
-  .report-hint,
-  .sidebar-toggle,
-  .sidebar-peek-zone {
+  .sidebar, .topbar, .scrim, .toast-region, .report-hint, .sidebar-toggle, .sidebar-peek-zone {
     display: none !important;
   }
   .report-scroll {
@@ -1974,8 +1818,7 @@ textarea.input {
   .report-section h2 {
     break-after: avoid;
   }
-  .report-table tr,
-  .report-fields > div {
+  .report-table tr, .report-fields > div {
     break-inside: avoid;
   }
   @page {
@@ -2000,15 +1843,12 @@ textarea.input {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  *, *::before, *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
-  .react-flow__edge.edge-active .wire-highlight {
-    stroke-dasharray: none;
-    stroke-dashoffset: 0;
+  .react-flow__edge.animated path.react-flow__edge-path {
+    animation: none;
   }
 }
 
@@ -2138,9 +1978,13 @@ label.btn:focus-within {
   border-radius: 2px;
   background: var(--hairline-strong);
 }
-.console-resize:hover::after,
 .console-resize:focus-visible::after {
   background: var(--edge);
+}
+@media (hover: hover) {
+.console-resize:hover::after {
+  background: var(--edge);
+}
 }
 .console {
   flex: 1;
@@ -2163,31 +2007,10 @@ label.btn:focus-within {
 .console-title .muted {
   font-weight: 400;
 }
-.seg {
-  display: inline-flex;
-  padding: 2px;
-  gap: 2px;
-  background: var(--surface-2);
-  border-radius: var(--r-ctl);
-}
-.seg-btn {
-  border: 0;
-  background: none;
-  padding: 4px 12px;
-  min-height: 30px;
-  border-radius: 4px;
-  font-weight: 600;
-  color: var(--ink-2);
-  cursor: pointer;
-}
-.seg-btn:hover {
-  color: var(--ink);
-}
-.seg-btn.is-active {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
-}
+
+
+
+
 .console-run {
   display: flex;
   align-items: center;
@@ -2298,8 +2121,7 @@ label.btn:focus-within {
   min-height: 40px;
   padding: 2px 4px 2px 6px;
 }
-.journal-time,
-.journal-meta {
+.journal-time, .journal-meta {
   font: 12px var(--mono);
   color: var(--ink-2);
   white-space: nowrap;
@@ -2308,8 +2130,7 @@ label.btn:focus-within {
   display: inline-flex;
   justify-content: center;
 }
-.journal-glyph.status-done.is-replayed,
-.timeline-row.status-done.is-replayed {
+.journal-glyph.status-done.is-replayed, .timeline-row.status-done.is-replayed {
   color: var(--replay);
 }
 .journal-text {
@@ -2353,9 +2174,13 @@ button.journal-text[aria-expanded="true"] svg {
   width: 30px;
   height: 30px;
 }
-.journal-row:hover .journal-tools,
 .journal-tools:focus-within {
   opacity: 1;
+}
+@media (hover: hover) {
+.journal-row:hover .journal-tools {
+  opacity: 1;
+}
 }
 @media (hover: none) {
   .journal-tools {
@@ -2363,9 +2188,7 @@ button.journal-text[aria-expanded="true"] svg {
   }
 }
 /* Events after the replay position haven't happened yet on the board. */
-.journal-row.is-future .journal-time,
-.journal-row.is-future .journal-text,
-.journal-row.is-future .journal-text .muted {
+.journal-row.is-future .journal-time, .journal-row.is-future .journal-text, .journal-row.is-future .journal-text .muted {
   color: var(--ink-2);
 }
 .journal-row.is-future .journal-text strong {
@@ -2446,8 +2269,52 @@ button.journal-text[aria-expanded="true"] svg {
   .overview {
     grid-template-columns: 1fr;
   }
-  .console-actions .btn,
-  .seg-btn {
+  .console-actions .btn {
     min-height: 44px;
   }
+}
+/* Controls inside the board's own layout */
+.btn-quiet.danger-text { color: var(--fail) !important; }
+.menu-item-state { margin-left: auto; color: var(--ink-2); font-size: 12px; }
+.slot-grow { flex: 1; min-width: 0; }
+
+@media (max-width: 767px), (pointer: coarse) {
+  .menu-item, .side-item, .wf-item, .side-search { min-height: 44px; }
+  /* A small checkbox with a thumb-sized area around it. */
+  [data-slot="checkbox"] { position: relative; }
+  [data-slot="checkbox"]::after { content: ""; position: absolute; inset: -14px; }
+  a[href] { min-height: 24px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* Preflight removes default margins; these containers space their own children. */
+[data-slot="dialog-content"] form,
+.composer-body { display: grid; gap: 12px; }
+.side-search [data-slot="input"] { height: auto; min-height: 0; border: 0; padding: 0; box-shadow: none; background: transparent; }
+
+@media (max-width: 767px) {
+  button.journal-text, .journal-line { min-height: 44px; }
+  /* The bar under the board already opens runs. */
+  .runs-toggle { display: none !important; }
+  .island { max-width: 100%; }
+}
+.approvals-body { grid-template-columns: minmax(0, 1fr); }
+.page-stack { display: grid; gap: 14px; min-width: 0; }
+@media (max-width: 767px) {
+  .approvals-body { padding: 12px; }
+}
+
+@media (max-width: 767px) {
+  .board-top { flex-wrap: nowrap; align-items: flex-start; }
+  .board-top .island-title { flex: 1 1 0; min-width: 0; }
+  .secret-actions, .secret-row .row { justify-content: flex-start; margin-left: 0; }
+}
+
+.side-icon svg.lucide { width: 16px; height: 16px; }
+
+.report-list { list-style: disc; }
+
 }

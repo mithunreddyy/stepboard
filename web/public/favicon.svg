@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<style>.ink{fill:none;stroke:#1A1917}.solid{fill:#1A1917}.board,.tile{fill:#F5F3EE}.hollow{fill:none}@media (prefers-color-scheme: dark){.ink{fill:none;stroke:#EDEBE6}.solid{fill:#EDEBE6}.board,.tile{fill:#121211}.hollow{fill:none}}</style>
+<rect width="32" height="32" rx="7" class="tile"/>
+<g transform="translate(2.4 2.4) scale(0.85)"><g transform="translate(-0.45 0.9)"><path d="M6.5 25H21a4.5 4.5 0 0 0 0-9H11a4.5 4.5 0 0 1 0-9H22" class="ink" stroke-width="2.9"/>
+<circle cx="4.6" cy="25" r="3" class="solid"/>
+<rect x="23.45" y="4.95" width="5.1" height="4.1" rx="1.15" class="ink board" stroke-width="2.9"/></g></g>
+</svg>

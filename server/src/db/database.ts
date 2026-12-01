@@ -93,6 +93,10 @@ const MIGRATIONS: string[] = [
   CREATE TABLE file_texts (version TEXT NOT NULL, type TEXT NOT NULL, text TEXT NOT NULL, data TEXT, PRIMARY KEY (version, type));
   CREATE TABLE run_files (run_id TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL, type TEXT NOT NULL, PRIMARY KEY (run_id, name));
   `,
+  // 6: settings changed from the board (the AI provider and its key).
+  `
+  CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  `,
 ];
 
 /** Opens (creating if needed) the database file and brings the schema up to date. */

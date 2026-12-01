@@ -7,8 +7,12 @@ import type { AiProvider } from "./provider.ts";
 /** `request` is read at the moment of each call, so it can carry the caller's current priority. */
 export function lanedProvider(ai: AiProvider, lane: ModelLane, request: () => LaneRequest, onGrant?: (g: LaneGrant) => void, onWait?: () => void): AiProvider {
   return {
-    name: ai.name,
-    defaultModel: ai.defaultModel,
+    get name() {
+      return ai.name;
+    },
+    get defaultModel() {
+      return ai.defaultModel;
+    },
     listModels: () => ai.listModels(),
     async chat(req) {
       onWait?.();
