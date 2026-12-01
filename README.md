@@ -39,7 +39,7 @@ OpenAI-compatible address, paste your API key, choose **Load models**, then save
 needed, and everyone who installs StepBoard uses their own key. The service bills that key for
 what your workflows send it.
 
-- The key is stored unencrypted in StepBoard's database (`data/stepboard.db`). The board never
+- The key is stored encrypted in StepBoard's database (see [Secrets](#secrets)). The board never
   receives it back, only its last four characters.
 - A saved key is only reused for the address it was saved with, and only sent over HTTPS (plain
   HTTP is allowed to this machine).
@@ -74,7 +74,7 @@ runs the step saw finish, so the console says "at least" when a fan-out stopped 
 count as nothing.
 
 Cost appears only when the service sends one with its answer (OpenRouter does, in its credits);
-StepBoard keeps no price list. The Composer, Draft fields and Test this model also use tokens that
+StepBoard keeps no price list. The Composer, Draft fields, Test this model and Why did this fail? also use tokens that
 no run shows, and a request that is cut off before answering may still be billed.
 
 ## When a step fails
@@ -89,6 +89,9 @@ no run shows, and a request that is cut off before answering may still be billed
 
 Requirements: Node 26 (built and tested on 26.12; it relies on native TypeScript type stripping
 and `node:sqlite`, so Node 24 may work but is untested) and Ollama for the AI steps.
+
+For a first install, `./install.sh` checks Node, installs and builds; then `npm start`. Step by
+step instead:
 
 ```bash
 npm run setup
@@ -120,6 +123,10 @@ own model, including steps inside Map child runs, and is shown on the run. Witho
 |----------|---------|---------|
 | `PORT` / `HOST` | `4317` / `127.0.0.1` | API and built board |
 | `STEPBOARD_DB` | `./data/stepboard.db` | SQLite file |
+| `STEPBOARD_KEY` | none | 32-byte key (hex or base64) that encrypts secrets |
+| `STEPBOARD_KEY_FILE` | `~/.config/stepboard/secret.key` | Key file to use instead of the Keychain |
+| `STEPBOARD_KEEP_BACKUPS` | `7` | Daily backups kept (0 turns backups off) |
+| `STEPBOARD_ALLOWED_HOSTS` | none | Extra host names to answer to |
 | `STEPBOARD_AI` | `ollama` | `ollama`, `openai` (any OpenAI-compatible local server) or `mock` |
 | `STEPBOARD_MODEL` | `qwen3.5:9b` | Default model for AI steps (each run can pick another) |
 | `STEPBOARD_COMPOSER_MODEL` | `qwen3.5:9b` | Model for the Composer, used when installed |
@@ -252,6 +259,55 @@ stored or returned (run history, run output, approvals, webhook replies), it is 
 `[secret:github_token]`, and results containing a secret are not cached. Secrets live in the local
 SQLite file, like the rest of your data.
 
+Secret values, the AI key and webhook secrets are encrypted there (AES-256-GCM). The key is not
+kept with the data: StepBoard uses `STEPBOARD_KEY` if set, otherwise an item called `stepboard` in
+the macOS Keychain, otherwise `~/.config/stepboard/secret.key`. **Keep that key**: without it the
+secrets cannot be read, and StepBoard will not start until it is back. Values saved before this
+are encrypted on the next start, but copies of the database made earlier still hold them
+readable, so delete those once you are happy. Encryption protects a copied database or backup,
+not against programs running as you.
+
+## Backups
+
+A copy of the database and uploaded files is saved once a day in `data/backups/` (the last 7 are
+kept), and also just before an upgrade changes the database. Cached step results are left out.
+
+```sh
+npm run backup               # take one now
+npm run restore              # list them
+npm run restore -- <name>    # stop StepBoard first; the replaced database is set aside, not deleted
+```
+
+Backups sit on the same disk, so copy them elsewhere to survive losing it.
+
+## Spending limit, tests and failures
+
+- **AI token limit per run** on the trigger step stops new AI calls once a run and its child runs
+  have used that many. Calls already under way finish, so the total can pass it. Calls the service
+  doesn't measure can't be counted.
+- **Tests** (board menu) save a successful run's input and output, then run them again without the
+  cache and show what differs. Offered only for workflows whose steps change nothing outside. Each
+  test run appears in history, counts toward the runs kept and is included in Time and tokens.
+- **Why did this fail?** on a failed step sends its settings, error and inputs to your AI model and
+  shows the suggested changes. Nothing changes until you apply them.
+- **Time and tokens** totals the runs still kept, by workflow and step.
+- **Approval alerts** (Settings) are browser notifications, while StepBoard is open in a tab.
+
+## Sharing and history
+
+**Export workflow** (board menu) saves a JSON file; **Import a workflow** (sidebar) adds one. A
+stored secret typed into a step is replaced by its name, but check a file before sharing it:
+anything else typed into a step goes with it. Imported schedules, webhooks and watchers arrive
+switched off. **Version history** keeps up to 50 earlier states, one from before each stretch of
+editing.
+
+## Who can reach it
+
+StepBoard answers only to `localhost`, `127.0.0.1`, `::1` and the address in `HOST`, so a web page
+cannot point its own name at your machine and read from it. If you reach it by another name or
+through a tunnel, list it in `STEPBOARD_ALLOWED_HOSTS` (comma separated). Secret webhook URLs
+work under any name.
+
 ## Run reports
 
 Every finished run has a report: open a run in the Runs panel and choose Report. It shows the
@@ -289,7 +345,7 @@ Ollama.
 
 ## Limits
 
-- Single user, local only. Code steps run in `node:vm` on worker threads, which is not a security boundary. Only
+- Single user, local only. There is no Docker image. Code steps run in `node:vm` on worker threads, which is not a security boundary. Only
   run workflows you trust, and keep the server on 127.0.0.1. The API refuses state-changing
   requests from other websites' pages (Origin check), but it has no login.
 - No third-party app connectors or OAuth. HTTP steps cover APIs you can call with a URL and

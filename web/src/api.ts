@@ -1,7 +1,18 @@
 /**
  * Typed API client and the live event subscription.
  */
-import type { AiSettings, AiTestResult, Approval, CatalogStep, ComposeResult, FileDetail, FileSummary, Health, Insights, Json, JsonObject, RunDetail, RunEvent, Report, RunSummary, SecretSummary, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowMemory, WorkflowSummary } from "./types.ts";
+import type { AiSettings, AiTestResult, Approval, CatalogStep, ComposeResult, FileDetail, FileSummary, Health, Insights, Json, JsonObject, RunDetail, RunEvent, Report, RunSummary, SecretSummary, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowMemory, WorkflowSummary, Workflow, WorkflowVersion } from "./types.ts";
+import type { WorkflowSpend } from "../../server/src/db/spend.ts";
+import type { Explanation } from "../../server/src/ai/explain.ts";
+import type { Check, Difference } from "../../server/src/runs/checks.ts";
+
+export interface CheckResult {
+  runId: string;
+  status: string;
+  error: string | null;
+  differences: Difference[];
+  usesModel: boolean;
+}
 
 /** Error with the HTTP status, so callers can special-case 409 conflicts. */
 export class ApiError extends Error {
@@ -40,6 +51,16 @@ export const api = {
     request<WorkflowDetail>("PUT", `/api/workflows/${id}`, body),
   deleteWorkflow: (id: string) => request<{ ok: true }>("DELETE", `/api/workflows/${id}`),
   duplicateWorkflow: (id: string) => request<WorkflowDetail>("POST", `/api/workflows/${id}/duplicate`),
+  checks: (id: string) => request<{ allowed: boolean; checks: Check[] }>("GET", `/api/workflows/${id}/checks`),
+  addCheck: (id: string, runId: string, name: string) => request<Check>("POST", `/api/workflows/${id}/checks`, { runId, name }),
+  deleteCheck: (id: string, checkId: string) => request<{ deleted: boolean }>("DELETE", `/api/workflows/${id}/checks/${checkId}`),
+  runCheck: (id: string, checkId: string) => request<CheckResult>("POST", `/api/workflows/${id}/checks/${checkId}/run`),
+  explain: (runId: string, nodeId: string) => request<Explanation>("POST", `/api/runs/${runId}/explain`, { nodeId }),
+  spend: () => request<WorkflowSpend[]>("GET", "/api/spend"),
+  exportWorkflow: (id: string) => request<{ name: string }>("GET", `/api/workflows/${id}/export`),
+  importWorkflow: (file: unknown) => request<{ workflow: Workflow; warnings: string[] }>("POST", "/api/workflows/import", file),
+  versions: (id: string) => request<WorkflowVersion[]>("GET", `/api/workflows/${id}/versions`),
+  restoreVersion: (id: string, version: number) => request<WorkflowDetail>("POST", `/api/workflows/${id}/versions/${version}/restore`),
   insights: (id: string) => request<Insights>("GET", `/api/workflows/${id}/insights`),
   runs: (workflowId: string) => request<RunSummary[]>("GET", `/api/workflows/${workflowId}/runs`),
   startRun: (workflowId: string, input: Json, useCache: boolean, model: string | null) => request<RunSummary>("POST", `/api/workflows/${workflowId}/runs`, { input, useCache, model }),

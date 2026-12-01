@@ -7,7 +7,11 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { OpenAICompatibleProvider, SwitchableProvider, type AiProvider } from "./ai/provider.ts";
+import { listBackups, takeBackup, type Backup, type BackupKind } from "./db/backup.ts";
 import { openDatabase } from "./db/database.ts";
+import { spend } from "./db/spend.ts";
+import { CheckRepo } from "./runs/checks.ts";
+import { hasSealed, PLAIN, sealStored, vault } from "./db/vault.ts";
 import { cacheSize, DEFAULT_RETENTION, prune, type Retention } from "./db/retention.ts";
 import { ApprovalRepo, MemoryRepo, RunRepo, SecretRepo, SeenRepo, SettingsRepo, SqliteStepCache, StatsRepo, TriggerStateRepo, WorkflowRepo } from "./db/repositories.ts";
 import type { WorkflowGraph } from "./engine/types.ts";
@@ -44,6 +48,15 @@ export interface AppOptions {
   retention?: Partial<Retention>;
   /** Folder for uploaded files' bytes; defaults to `files/` beside the database. */
   filesDir?: string;
+  /** Host names to answer to besides localhost (a LAN name, a tunnel's domain). */
+  allowedHosts?: string[];
+  /** Where backups go and how many routine ones to keep (0 turns them off). Never for `:memory:`. */
+  backups?: { dir?: string; keep?: number };
+  /**
+   * Supplies the key that encrypts secrets; `mayCreate` is false when the database already holds
+   * encrypted values. Without it values are stored as they are (tests, previews).
+   */
+  secretKey?: (mayCreate: boolean) => Buffer;
 }
 
 /** `/hooks/<workflow id>/<secret>`: the one route other sites' pages may call. */
@@ -115,6 +128,18 @@ export function addExamples(workflows: WorkflowRepo, dir: string, ids: string[])
   return added;
 }
 
+const LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+
+/** The name in a Host header without its port, lower-cased; null when it cannot be read. */
+function hostName(header: string | undefined): string | null {
+  if (!header) return null;
+  try {
+    return new URL(`http://${header}`).hostname;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * True when a request has no Origin (curl, server-to-server webhooks) or comes from a page served
  * on this machine. Anything else is a browser page on another site.
@@ -130,23 +155,40 @@ export function isLocalOrigin(origin: string | undefined): boolean {
 
 /** Builds the full application. Nothing listens until `server.listen` is called. */
 export function createApp(opts: AppOptions) {
-  const db = openDatabase(opts.dbPath);
-  const workflows = new WorkflowRepo(db);
+  const filesDir = opts.filesDir ?? join(dirname(opts.dbPath), "files");
+  const backupDir = opts.backups?.dir ?? join(dirname(opts.dbPath), "backups");
+  const keepBackups = opts.dbPath === ":memory:" ? 0 : (opts.backups?.keep ?? 7);
+  const db = openDatabase(opts.dbPath, (old) => {
+    // A failed copy stops the start: changing the schema without one is what this is here to prevent.
+    if (keepBackups) console.log(`Backed up the database to ${takeBackup(old, filesDir, backupDir, "upgrade", 3).path} before upgrading it`);
+  });
+  // Before anything reads a secret: check the key, and encrypt whatever is still readable.
+  const cipher = opts.secretKey ? vault(opts.secretKey(!hasSealed(db))) : PLAIN;
+  const sealed = sealStored(db, cipher);
+  if (sealed) console.log(`Encrypted ${sealed} stored secret value(s). Older copies of the database still hold them readable.`);
+  const workflows = new WorkflowRepo(db, cipher);
   const runs = new RunRepo(db);
   const approvals = new ApprovalRepo(db);
   const stats = new StatsRepo(db);
   const cache = new SqliteStepCache(db);
-  const secrets = new SecretRepo(db);
+  const secrets = new SecretRepo(db, cipher);
   const triggerState = new TriggerStateRepo(db);
   const memory = new MemoryRepo(db);
   const seen = new SeenRepo(db);
   // An in-memory database (tests) gets a throwaway folder, removed on close.
   const scratchFiles = !opts.filesDir && opts.dbPath === ":memory:" ? mkdtempSync(join(tmpdir(), "stepboard-files-")) : null;
-  const files = new FileRepo(db, opts.filesDir ?? scratchFiles ?? join(dirname(opts.dbPath), "files"));
+  const files = new FileRepo(db, scratchFiles ?? filesDir);
+  const backup = (kind: BackupKind, now = new Date()) => takeBackup(db, filesDir, backupDir, kind, kind === "daily" ? keepBackups : 10, now);
+  /** Takes the daily backup when the newest one is a day old (or there is none). */
+  const backupIfDue = (now = new Date()): Backup | null => {
+    if (!keepBackups) return null;
+    const last = listBackups(backupDir).find((b) => b.kind === "daily");
+    return last && now.getTime() - last.takenAt.getTime() < 86_400_000 ? null : backup("daily", now);
+  };
   const registry = createRegistry();
   // The Composer and Draft fields are dialogs a person is watching: first in the lane.
   // The key saved from the board wins over the environment; clearing it goes back.
-  const settings = new SettingsRepo(db);
+  const settings = new SettingsRepo(db, cipher);
   const ai = new SwitchableProvider(opts.ai);
   const lane = new ModelLane(opts.modelSlots ?? 1);
   const applyAi = () => {
@@ -203,7 +245,7 @@ export function createApp(opts: AppOptions) {
     if (run) failure.runFinished(run);
   }
 
-  const api = createApi({ workflows, runs, approvals, cache, manager, registry, secrets, memory, seen, files, triggers, triggerState, pdfEngine: opts.pdfEngine === undefined ? findEngine() : opts.pdfEngine, ai, composerAi, lane, composerModel: opts.composerModel,
+  const api = createApi({ spend: () => spend(db), checks: new CheckRepo(db), workflows, runs, approvals, cache, manager, registry, secrets, memory, seen, files, triggers, triggerState, pdfEngine: opts.pdfEngine === undefined ? findEngine() : opts.pdfEngine, ai, composerAi, lane, composerModel: opts.composerModel,
     settings,
       saveAi: (value) => {
       const before = settings.ai();
@@ -213,6 +255,10 @@ export function createApp(opts: AppOptions) {
       if (before?.baseUrl !== value?.baseUrl || before?.model !== value?.model) cache.clear();
     },
   });
+
+  // A web page can point its own name at 127.0.0.1 and then read from this server as if it were
+  // its own (DNS rebinding). Its requests carry that name in Host, so unknown names are refused.
+  const hosts = new Set([...LOCAL_HOSTS, ...(opts.allowedHosts ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean)]);
 
   const server: Server = createServer(async (req, res) => {
     try {
@@ -225,6 +271,10 @@ export function createApp(opts: AppOptions) {
           res.end();
           return;
         }
+      }
+      if (!secretHook && !hosts.has(hostName(req.headers.host) ?? "")) {
+        sendJson(res, 403, { error: "StepBoard doesn't answer to this host name. Add it to STEPBOARD_ALLOWED_HOSTS if it is yours." });
+        return;
       }
       // Binding to 127.0.0.1 stops other machines, not other web pages: a site open in your
       // browser could still POST here. Browsers send Origin on such requests, so reject foreign ones.
@@ -251,7 +301,15 @@ export function createApp(opts: AppOptions) {
     await prune(db, retention, () => stopping);
     if (!stopping) files.gc();
   }));
-  const timed = () => void pruneNow().catch((err) => console.error("Could not clear old runs:", err));
+  // The backup comes first, so what pruning removes is still in it.
+  const timed = () => void new Promise<void>((done) => {
+    try {
+      if (!stopping) backupIfDue();
+    } catch (err) {
+      console.error("Could not back up the database:", err);
+    }
+    done();
+  }).then(pruneNow).catch((err) => console.error("Could not clear old runs:", err));
   const pruneTimers = opts.cron === false ? [] : [setTimeout(timed, 10_000).unref(), setInterval(timed, 3_600_000).unref()];
 
   /** Stops the triggers, interrupts active runs and closes the database. */
@@ -269,5 +327,5 @@ export function createApp(opts: AppOptions) {
     if (scratchFiles) rmSync(scratchFiles, { recursive: true, force: true });
   }
 
-  return { server, manager, workflows, runs, approvals, registry, secrets, triggerState, memory, seen, files, lane, stats, triggers, recovered, ticker, close, prune: pruneNow, cacheSize: () => cacheSize(db) };
+  return { server, manager, workflows, runs, approvals, registry, secrets, triggerState, memory, seen, files, lane, stats, triggers, recovered, ticker, close, prune: pruneNow, cacheSize: () => cacheSize(db), backup, backupIfDue, spend: () => spend(db) };
 }

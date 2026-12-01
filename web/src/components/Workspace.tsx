@@ -26,11 +26,15 @@ import {
 } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, type LiveMessage } from "../api.ts";
+import { saveFile } from "../lib/files.ts";
+import { VersionHistory } from "./VersionHistory.tsx";
+import { ExplainDialog } from "./ExplainDialog.tsx";
+import { TestsDialog } from "./TestsDialog.tsx";
 import { createStep, edgeId, fromFlow, handlesFor, toFlow, uniqueStepId, type StepFlowNode } from "../lib/graph.ts";
 import { useLive } from "../lib/live.ts";
 import { useMediaQuery } from "../lib/media.ts";
 import { edgeStates, foldRun, formatMs } from "../lib/run-state.ts";
-import type { CatalogStep, Health, Insights, Issue, Json, RunDetail, RunEvent, RunSummary, StepNode, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowSummary } from "../types.ts";
+import type { CatalogStep, Health, Insights, Issue, Json, RunDetail, RunEvent, RunSummary, StepNode, TriggerStatus, WorkflowDetail, WorkflowGraph, WorkflowSummary, JsonObject } from "../types.ts";
 import { Dialog } from "./Dialog.tsx";
 import { CloseIcon, FitIcon, MinusIcon, PlayIcon, PlusIcon, RedoIcon, UndoIcon } from "./Icons.tsx";
 import { Menu } from "./Menu.tsx";
@@ -154,6 +158,9 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
   // "" = the server's default model. Kept while this workflow is open, so repeat runs reuse it.
   const [runModel, setRunModel] = useState("");
   const [issuesOpen, setIssuesOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [testsOpen, setTestsOpen] = useState(false);
+  const [explaining, setExplaining] = useState<string | null>(null);
   const recent = useRef<RecentLive>(new Map());
   const version = useRef(0);
   const lastSaved = useRef("");
@@ -248,6 +255,39 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
       } else notify(`Couldn't save: ${(e as Error).message}`);
     }
   }, [graph, workflowId, notify, load]);
+
+  const exportFile = async () => {
+    try {
+      await persist();
+      const file = await api.exportWorkflow(workflowId);
+      saveFile(`${file.name.replace(/[^\w-]+/g, "-").replace(/^-|-$/g, "") || "workflow"}.json`, JSON.stringify(file, null, 2));
+    } catch (e) {
+      notify(`Couldn't export: ${(e as Error).message}`);
+    }
+  };
+
+  const setEnabled = async (enabled: boolean) => {
+    try {
+      const wf = await api.updateWorkflow(workflowId, { enabled });
+      setDetail(wf);
+      notify(enabled ? "Trigger switched on." : "Trigger switched off.");
+    } catch (e) {
+      notify(`Couldn't change it: ${(e as Error).message}`);
+    }
+  };
+
+  const restoreVersion = async (to: number) => {
+    try {
+      clearTimeout(saveTimer.current);
+      await persist(); // what is on the board now is kept in the history too
+      await api.restoreVersion(workflowId, to);
+      setHistoryOpen(false);
+      await load();
+      notify(`Restored version ${to}.`);
+    } catch (e) {
+      notify(`Couldn't restore: ${(e as Error).message}`);
+    }
+  };
 
   // Debounced autosave whenever the derived graph changes.
   useEffect(() => {
@@ -520,6 +560,29 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
     [run, persist, notify, openRun],
   );
 
+  /** Saves a suggested change to one step, then runs the failed run again from there. */
+  const applyFix = async (nodeId: string, values: JsonObject) => {
+    setExplaining(null);
+    try {
+      clearTimeout(saveTimer.current);
+      await persist();
+      const next = { ...graph, nodes: graph.nodes.map((n) => (n.id === nodeId ? { ...n, config: { ...n.config, ...values } } : n)) };
+      await api.updateWorkflow(workflowId, { graph: next, expectedVersion: version.current });
+      await load();
+    } catch (e) {
+      notify(`Couldn't apply the change: ${(e as Error).message}`);
+      return;
+    }
+    if (!run) return;
+    try {
+      const r = await api.forkRun(run.id, nodeId);
+      notify(`Changed the step and re-running from ${nodeId}.`);
+      await openRun(r.id);
+    } catch (e) {
+      notify(`Changed the step, but couldn't re-run: ${(e as Error).message}`);
+    }
+  };
+
   /** Approves or rejects a waiting step from the console, with the reviewer's comment. */
   const decide = useCallback(
     async (nodeId: string, decision: "approve" | "reject", comment: string) => {
@@ -680,6 +743,10 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                       { label: "Tidy layout", onSelect: () => void tidy() },
                       { label: "Show slowest path", pressed: showCritical, onSelect: () => setShowCritical((v) => !v) },
                       { label: "Duplicate workflow", onSelect: async () => onDuplicated((await api.duplicateWorkflow(workflowId)).id) },
+                      ...(trigger && trigger.config.kind && trigger.config.kind !== "manual" && detail ? [{ label: "Trigger switched on", pressed: detail.enabled, onSelect: () => void setEnabled(!detail.enabled) }] : []),
+                      { label: "Tests", onSelect: () => setTestsOpen(true) },
+                      { label: "Version history", onSelect: () => setHistoryOpen(true) },
+                      { label: "Export workflow", onSelect: () => void exportFile() },
                       { label: "Delete workflow", danger: true, onSelect: () => void remove() },
                     ]}
                   />
@@ -798,6 +865,7 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
                 onSelectStep={(id) => setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id })))}
                 onLocate={locate}
                 onFork={(id) => void fork(id)}
+                onExplain={setExplaining}
                 onCancel={() => run && void api.cancelRun(run.id).catch((e: Error) => notify(e.message))}
                 onDecide={(id, d, c) => void decide(id, d, c)}
                 onClose={() => {
@@ -882,6 +950,9 @@ export function Workspace({ workflowId, catalog, workflows, onRenamed, onDeleted
         </label>
       </Dialog>
 
+      <ExplainDialog runId={run?.id ?? null} nodeId={explaining} onClose={() => setExplaining(null)} onApply={(id, values) => void applyFix(id, values)} />
+      <TestsDialog open={testsOpen} workflowId={workflowId} runId={run?.status === "succeeded" && run.workflowId === workflowId ? run.id : null} onClose={() => setTestsOpen(false)} beforeRun={persist} />
+      <VersionHistory open={historyOpen} workflowId={workflowId} onClose={() => setHistoryOpen(false)} onRestore={(v) => void restoreVersion(v)} />
       <Dialog open={issuesOpen} title="Before this can run" onClose={() => setIssuesOpen(false)}>
         <ul className="issue-list">
           {issues.map((i, k) => (

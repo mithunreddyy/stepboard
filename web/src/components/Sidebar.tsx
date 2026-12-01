@@ -12,14 +12,14 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "../lib/media.ts";
 import type { Health, WorkflowSummary } from "../types.ts";
-import { BrandMark, DescribeIcon, InboxIcon, FileIcon, KeyIcon, PlusIcon, SearchIcon, SettingsIcon, SidebarIcon } from "./Icons.tsx";
+import { BrandMark, ClockIcon, DescribeIcon, InboxIcon, FileIcon, KeyIcon, PlusIcon, SearchIcon, SettingsIcon, SidebarIcon } from "./Icons.tsx";
 
 /** Props for the sidebar. */
 interface Props {
   workflows: WorkflowSummary[] | null;
   loadError: string | null;
   currentId: string | null;
-  view: "board" | "approvals" | "secrets" | "files" | "settings";
+  view: "board" | "approvals" | "secrets" | "files" | "settings" | "spend";
   pendingApprovals: number;
   health: Health | null;
   /** Drawer open (narrow screens). */
@@ -36,8 +36,10 @@ interface Props {
   onSecrets: () => void;
   onFiles: () => void;
   onSettings: () => void;
+  onSpend: () => void;
   onNew: () => void;
   onCompose: () => void;
+  onImport: () => void;
   onRetry: () => void;
 }
 
@@ -120,9 +122,11 @@ export function Sidebar(p: Props) {
           <span className="side-label">New workflow</span>
         </Button>
         {navItem("Describe a workflow", <DescribeIcon />, false, p.onCompose)}
+        {navItem("Import a workflow", <FileIcon />, false, p.onImport)}
         {navItem("Approvals", <InboxIcon />, view === "approvals", p.onApprovals, pendingApprovals > 0 ? <span className="count" aria-label={`${pendingApprovals} waiting`}><NumberTicker value={pendingApprovals} className="tracking-normal text-inherit dark:text-inherit" /></span> : null)}
         {navItem("Secrets", <KeyIcon />, view === "secrets", p.onSecrets)}
         {navItem("Files", <FileIcon />, view === "files", p.onFiles)}
+        {navItem("Time and tokens", <ClockIcon />, view === "spend", p.onSpend)}
         {navItem("Settings", <SettingsIcon />, view === "settings", p.onSettings)}
       </div>
 

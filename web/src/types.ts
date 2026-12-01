@@ -44,6 +44,17 @@ export interface WorkflowDetail extends Workflow {
   issues: Issue[];
 }
 
+/** An earlier graph, described by how the current one differs from it. */
+export interface WorkflowVersion {
+  version: number;
+  savedAt: string;
+  steps: number;
+  added: string[];
+  removed: string[];
+  changed: string[];
+  rewired: boolean;
+}
+
 /** Run summary (history rows and SSE `run` messages). */
 export interface RunSummary {
   id: string;

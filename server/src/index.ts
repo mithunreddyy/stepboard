@@ -14,6 +14,10 @@
  *   STEPBOARD_KEEP_RUNS    runs kept per workflow, default 200 (0 keeps all)
  *   STEPBOARD_KEEP_FAILED  older failed runs also kept per workflow, default 50
  *   STEPBOARD_CACHE_MB     cached step results kept, default 200 (0 is no limit)
+ *   STEPBOARD_KEEP_BACKUPS daily backups kept beside the database, default 7 (0 turns backups off)
+ *   STEPBOARD_KEY          32-byte key (hex or base64) that encrypts secrets; else the macOS Keychain
+ *   STEPBOARD_KEY_FILE     key file to use instead of the Keychain (default ~/.config/stepboard/secret.key)
+ *   STEPBOARD_ALLOWED_HOSTS  host names to answer to besides localhost, comma separated
  */
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -21,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { providerFromEnv } from "./ai/provider.ts";
 import { createApp } from "./app.ts";
 import { DEFAULT_RETENTION } from "./db/retention.ts";
+import { loadKey } from "./db/vault.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const port = Number(process.env.PORT ?? 4317);
@@ -62,6 +67,17 @@ const app = createApp({
     cacheBytes: count("STEPBOARD_CACHE_MB", DEFAULT_RETENTION.cacheBytes / 1e6) * 1e6,
   },
   composerModel: process.env.STEPBOARD_COMPOSER_MODEL ?? "qwen3.5:9b",
+  secretKey: (mayCreate) => {
+    const { key, from } = loadKey(mayCreate);
+    console.log(`Secrets are encrypted with the key in ${from}`);
+    return key;
+  },
+  backups: { keep: count("STEPBOARD_KEEP_BACKUPS", 7) },
+  allowedHosts: [
+    // A specific address given as HOST is one people will type; "all interfaces" is not.
+    ...(["0.0.0.0", "::"].includes(host) ? [] : [host.includes(":") ? `[${host}]` : host]),
+    ...(process.env.STEPBOARD_ALLOWED_HOSTS ?? "").split(","),
+  ],
 });
 
 app.server.listen(port, host, async () => {

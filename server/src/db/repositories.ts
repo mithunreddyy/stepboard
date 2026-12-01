@@ -2,6 +2,7 @@
  * Thin repositories over SQLite. Each owns one table and converts rows ↔ domain objects.
  * JSON columns are serialised here so the rest of the code only sees typed values.
  */
+import { PLAIN, type Vault } from "./vault.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { CachedResult, StepCache } from "../engine/cache.ts";
@@ -46,12 +47,17 @@ function toWorkflow(r: WorkflowRow): Workflow {
   };
 }
 
+const VERSIONS_KEPT = 50;
+const VERSION_GAP_MS = 5 * 60_000;
+
 /** CRUD for workflows. Saving bumps `version`; optimistic concurrency via `expectedVersion`. */
 export class WorkflowRepo {
   private db: DatabaseSync;
+  private vault: Vault;
   /** Uses the app's single node:sqlite connection; calls are synchronous, so no pool is needed. */
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, vault: Vault = PLAIN) {
     this.db = db;
+    this.vault = vault;
   }
 
   /** All workflows, most recently edited first. */
@@ -76,11 +82,11 @@ export class WorkflowRepo {
   /** Kept out of `Workflow` objects so it can't leak through list or get responses. */
   hookSecret(id: string): string | null {
     const r = this.db.prepare("SELECT hook_secret FROM workflows WHERE id = ?").get(id) as { hook_secret: string | null } | undefined;
-    return r?.hook_secret ?? null;
+    return r?.hook_secret ? this.vault.open(r.hook_secret) : null;
   }
 
   setHookSecret(id: string, secret: string | null): void {
-    if (this.db.prepare("UPDATE workflows SET hook_secret = ? WHERE id = ?").run(secret, id).changes === 0) throw new NotFoundError(`Workflow ${id} not found`);
+    if (this.db.prepare("UPDATE workflows SET hook_secret = ? WHERE id = ?").run(secret === null ? null : this.vault.seal(secret), id).changes === 0) throw new NotFoundError(`Workflow ${id} not found`);
   }
 
   /**
@@ -93,10 +99,38 @@ export class WorkflowRepo {
     if (expectedVersion !== undefined && expectedVersion !== cur.version) throw new ConflictError(`Workflow was changed elsewhere (version ${cur.version}, you had ${expectedVersion})`);
     const next = { ...cur, ...patch };
     const bump = patch.graph !== undefined ? 1 : 0;
+    if (patch.graph !== undefined && JSON.stringify(patch.graph) !== JSON.stringify(cur.graph)) this.remember(cur, false);
     this.db
       .prepare("UPDATE workflows SET name = ?, description = ?, graph = ?, enabled = ?, version = version + ?, updated_at = ? WHERE id = ?")
       .run(next.name, next.description, JSON.stringify(next.graph), next.enabled ? 1 : 0, bump, now(), id);
     return this.get(id)!;
+  }
+
+  /**
+   * Keeps the graph that is about to be replaced. Saves arrive every few hundred milliseconds
+   * while someone edits, so unless `always`, one is kept per five minutes: the state before a
+   * burst of editing rather than every keystroke.
+   */
+  private remember(wf: Workflow, always: boolean, at = new Date()): void {
+    const last = this.db.prepare("SELECT saved_at FROM workflow_versions WHERE workflow_id = ? ORDER BY version DESC LIMIT 1").get(wf.id) as { saved_at: string } | undefined;
+    if (!always && last && at.getTime() - Date.parse(last.saved_at) < VERSION_GAP_MS) return;
+    this.db.prepare("INSERT OR IGNORE INTO workflow_versions (workflow_id, version, graph, saved_at) VALUES (?, ?, ?, ?)").run(wf.id, wf.version, JSON.stringify(wf.graph), at.toISOString());
+    this.db.prepare("DELETE FROM workflow_versions WHERE workflow_id = ? AND version NOT IN (SELECT version FROM workflow_versions WHERE workflow_id = ? ORDER BY version DESC LIMIT ?)").run(wf.id, wf.id, VERSIONS_KEPT);
+  }
+
+  /** Earlier graphs, newest first. */
+  versions(id: string): { version: number; savedAt: string; graph: WorkflowGraph }[] {
+    const rows = this.db.prepare("SELECT version, saved_at, graph FROM workflow_versions WHERE workflow_id = ? ORDER BY version DESC").all(id) as { version: number; saved_at: string; graph: string }[];
+    return rows.map((r) => ({ version: r.version, savedAt: r.saved_at, graph: parse<WorkflowGraph>(r.graph, { nodes: [], edges: [] }) }));
+  }
+
+  /** Puts an earlier graph back as a new version; the one it replaces is kept. */
+  restoreVersion(id: string, version: number): Workflow {
+    const cur = this.get(id);
+    const old = this.versions(id).find((v) => v.version === version);
+    if (!cur || !old) throw new NotFoundError(`Version ${version} of workflow ${id} not found`);
+    this.remember(cur, true);
+    return this.update(id, { graph: old.graph });
   }
 
   /** Deletes a workflow and its runs, events, stats and approvals. */
@@ -107,6 +141,8 @@ export class WorkflowRepo {
       this.db.prepare("DELETE FROM runs WHERE workflow_id = ?").run(id);
       this.db.prepare("DELETE FROM approvals WHERE workflow_id = ?").run(id);
       this.db.prepare("DELETE FROM step_stats WHERE workflow_id = ?").run(id);
+      this.db.prepare("DELETE FROM workflow_versions WHERE workflow_id = ?").run(id);
+      this.db.prepare("DELETE FROM workflow_checks WHERE workflow_id = ?").run(id);
       this.db.prepare("DELETE FROM workflows WHERE id = ?").run(id);
       this.db.exec("COMMIT");
     } catch (e) {
@@ -387,8 +423,10 @@ const SECRET_NAME = /^[a-z0-9_]{1,64}$/;
 /** Named secret values. Values only leave this class through `all()`, for the executor. */
 export class SecretRepo {
   private db: DatabaseSync;
-  constructor(db: DatabaseSync) {
+  private vault: Vault;
+  constructor(db: DatabaseSync, vault: Vault = PLAIN) {
     this.db = db;
+    this.vault = vault;
   }
 
   list(): { name: string; updatedAt: string }[] {
@@ -397,14 +435,14 @@ export class SecretRepo {
 
   all(): Record<string, string> {
     const rows = this.db.prepare("SELECT name, value FROM secrets").all() as { name: string; value: string }[];
-    return Object.fromEntries(rows.map((r) => [r.name, r.value]));
+    return Object.fromEntries(rows.map((r) => [r.name, this.vault.open(r.value)]));
   }
 
   set(name: string, value: string): { name: string; updatedAt: string } {
     if (!SECRET_NAME.test(name)) throw new ValidationError("A secret name uses 1 to 64 lowercase letters, digits or underscores");
     if (!value) throw new ValidationError("A secret needs a value");
     const t = now();
-    this.db.prepare("INSERT INTO secrets (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(name, value, t);
+    this.db.prepare("INSERT INTO secrets (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(name, this.vault.seal(value), t);
     return { name, updatedAt: t };
   }
 
@@ -425,17 +463,20 @@ export interface AiSettings {
 /** Settings changed from the board. */
 export class SettingsRepo {
   private db: DatabaseSync;
-  constructor(db: DatabaseSync) {
+  private vault: Vault;
+  constructor(db: DatabaseSync, vault: Vault = PLAIN) {
     this.db = db;
+    this.vault = vault;
   }
 
   ai(): AiSettings | null {
     const r = this.db.prepare("SELECT value FROM settings WHERE key = 'ai'").get() as { value: string } | undefined;
-    return r ? parse<AiSettings | null>(r.value, null) : null;
+    const saved = r ? parse<AiSettings | null>(r.value, null) : null;
+    return saved && saved.apiKey ? { ...saved, apiKey: this.vault.open(saved.apiKey) } : saved;
   }
 
   setAi(value: AiSettings | null): void {
-    if (value) this.db.prepare("INSERT INTO settings (key, value) VALUES ('ai', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(value));
+    if (value) this.db.prepare("INSERT INTO settings (key, value) VALUES ('ai', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(value.apiKey ? { ...value, apiKey: this.vault.seal(value.apiKey) } : value));
     else this.db.prepare("DELETE FROM settings WHERE key = 'ai'").run();
   }
 }

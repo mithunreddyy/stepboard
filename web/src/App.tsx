@@ -2,25 +2,20 @@
  * App shell: loads the catalogue, workflow list and AI health; routes between the board and the
  * approvals inbox via the URL hash so views survive a reload and the back button works.
  */
-import { ReactFlowProvider } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.ts";
-import { ApprovalsView } from "./components/ApprovalsView.tsx";
-import { ComposerDialog } from "./components/ComposerDialog.tsx";
-import { ReportView } from "./components/ReportView.tsx";
-import { SecretsView } from "./components/SecretsView.tsx";
-import { SettingsView } from "./components/SettingsView.tsx";
-import { ConfirmHost } from "./components/Confirm.tsx";
+import { confirm, ConfirmHost } from "./components/Confirm.tsx";
+import { useApprovalAlerts } from "./lib/alerts.ts";
+import { pickFile } from "./lib/files.ts";
 import { MotionConfig } from "motion/react";
-import { FilesView } from "./components/FilesView.tsx";
 import { Sidebar, SidebarToggle } from "./components/Sidebar.tsx";
-import { Workspace } from "./components/Workspace.tsx";
 import { useLive } from "./lib/live.ts";
 import { useMediaQuery } from "./lib/media.ts";
+import { ApprovalsView, Board, ComposerDialog, FilesView, Page, ReportView, SecretsView, SettingsView, SpendView } from "./pages.tsx";
 import type { CatalogStep, Health, WorkflowSummary } from "./types.ts";
 
 /** Parsed hash route. */
-type Route = { view: "board"; id: string | null } | { view: "approvals" } | { view: "secrets" } | { view: "files" } | { view: "settings" } | { view: "report"; runId: string };
+type Route = { view: "board"; id: string | null } | { view: "approvals" } | { view: "secrets" } | { view: "files" } | { view: "settings" } | { view: "spend" } | { view: "report"; runId: string };
 
 /** Reads the current route from `#/w/<id>`, `#/approvals` or `#/secrets`. */
 function readRoute(): Route {
@@ -29,6 +24,7 @@ function readRoute(): Route {
   if (h.startsWith("#/secrets")) return { view: "secrets" };
   if (h.startsWith("#/settings")) return { view: "settings" };
   if (h.startsWith("#/files")) return { view: "files" };
+  if (h.startsWith("#/spend")) return { view: "spend" };
   const report = /^#\/runs\/([\w-]+)\/report/.exec(h);
   if (report) return { view: "report", runId: report[1]! };
   const m = /^#\/w\/([\w-]+)/.exec(h);
@@ -90,7 +86,11 @@ export function App() {
     toggleButton.current?.querySelector("button")?.focus();
   }, []);
   const [composer, setComposer] = useState(false);
-  const [pending, setPending] = useState(0);
+  // Fetched when first asked for, then kept so it can close with its animation.
+  const [composerSeen, setComposerSeen] = useState(false);
+  const [pendingKnown, setPending] = useState<number | null>(null);
+  const pending = pendingKnown ?? 0;
+  useApprovalAlerts(pendingKnown);
   const [toast, setToast] = useState<string | null>(null);
 
   /** Shows a short status message for a few seconds. */
@@ -148,6 +148,23 @@ export function App() {
     }
   }, [loadAll, openWorkflow, notify]);
 
+  /** Adds a workflow from a file. Its steps can run code, so the person is told before it lands. */
+  const importFile = useCallback(async () => {
+    try {
+      const text = await pickFile(".json,application/json");
+      if (text === null) return;
+      const file = JSON.parse(text) as { graph?: { nodes?: { type?: string }[] } };
+      const risky = file.graph?.nodes?.some((n) => n.type === "code" || n.type === "http");
+      if (risky && !(await confirm("This workflow has Code or HTTP steps. They run on your computer with your secrets, so import only files you trust.", "Import"))) return;
+      const { workflow, warnings } = await api.importWorkflow(file);
+      await loadAll();
+      openWorkflow(workflow.id);
+      notify(warnings.length ? `Imported. ${warnings.map((w) => (/[.?!]$/.test(w) ? w : `${w}.`)).join(" ")}` : `Imported '${workflow.name}'.`);
+    } catch (e) {
+      notify(`Couldn't import: ${e instanceof SyntaxError ? "that file isn't JSON" : (e as Error).message}`);
+    }
+  }, [loadAll, openWorkflow, notify]);
+
   /** Re-reads the list after a rename, without reloading the catalogue. */
   const refreshList = useCallback(() => void api.workflows().then(setWorkflows), []);
   /** Stable setter so the inbox effect does not resubscribe every render. */
@@ -160,6 +177,7 @@ export function App() {
     if (route.view === "secrets") return <SecretsView openMenu={() => setDrawer(true)} />;
     if (route.view === "settings")
       return <SettingsView health={health} openMenu={() => setDrawer(true)} onChanged={() => void api.health().then(setHealth).catch(() => undefined)} />;
+    if (route.view === "spend") return <SpendView openMenu={() => setDrawer(true)} />;
     if (route.view === "files") return <FilesView openMenu={() => setDrawer(true)} />;
     if (route.view === "report") return <ReportView runId={route.runId} health={health} openMenu={() => setDrawer(true)} />;
     if (!ready || !currentId)
@@ -181,25 +199,24 @@ export function App() {
         </div>
       );
     return (
-      <ReactFlowProvider key={currentId}>
-        <Workspace
-          workflowId={currentId}
-          catalog={catalog}
-          workflows={workflows ?? []}
-          onRenamed={refreshList}
-          onDeleted={() => {
-            window.location.hash = "";
-            void loadAll();
-          }}
-          onDuplicated={(id) => {
-            void loadAll();
-            openWorkflow(id);
-          }}
-          notify={notify}
-          openMenu={() => setDrawer(true)}
-          health={health}
-        />
-      </ReactFlowProvider>
+      <Board
+        key={currentId}
+        workflowId={currentId}
+        catalog={catalog}
+        workflows={workflows ?? []}
+        onRenamed={refreshList}
+        onDeleted={() => {
+          window.location.hash = "";
+          void loadAll();
+        }}
+        onDuplicated={(id) => {
+          void loadAll();
+          openWorkflow(id);
+        }}
+        notify={notify}
+        openMenu={() => setDrawer(true)}
+        health={health}
+      />
     );
   }, [route, ready, currentId, catalog, workflows, loadError, refreshList, loadAll, openWorkflow, notify, setPendingStable, health]);
 
@@ -239,6 +256,11 @@ export function App() {
           setDrawer(false);
           setPeek(false);
         }}
+        onSpend={() => {
+          window.location.hash = "#/spend";
+          setDrawer(false);
+          setPeek(false);
+        }}
         onFiles={() => {
           window.location.hash = "#/files";
           setDrawer(false);
@@ -253,15 +275,21 @@ export function App() {
           setPeek(false);
           void createBlank();
         }}
+        onImport={() => {
+          setDrawer(false);
+          setPeek(false);
+          void importFile();
+        }}
         onCompose={() => {
           setDrawer(false);
           setPeek(false);
+          setComposerSeen(true);
           setComposer(true);
         }}
         onRetry={() => void loadAll()}
       />
-      <main className="main">{main}</main>
-      <ComposerDialog
+      <main className="main"><Page at={`${route.view}:${route.view === "report" ? route.runId : (currentId ?? "")}`}>{main}</Page></main>
+      {composerSeen && <Suspense fallback={null}><ComposerDialog
         open={composer}
         health={health}
         onClose={() => setComposer(false)}
@@ -280,7 +308,7 @@ export function App() {
           void loadAll();
           openWorkflow(id);
         }}
-      />
+      /></Suspense>}
       <div className="toast-region" aria-live="polite">
         {toast && <div className="toast">{toast}</div>}
       </div>

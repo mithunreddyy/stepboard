@@ -17,6 +17,7 @@
  *  - Human waits release their concurrency slot, so a pending approval never blocks other branches.
  */
 import { lanedProvider } from "../ai/laned.ts";
+import { budgeted, type Budget } from "./budget.ts";
 import type { AiProvider } from "../ai/provider.ts";
 import type { ModelLane } from "./lane.ts";
 import { cacheKey, type CachedResult, type StepCache } from "./cache.ts";
@@ -59,6 +60,8 @@ export interface ExecutorOptions {
   seed?: ReadonlyMap<string, CachedResult>;
   runChild?(workflowId: string, input: Json, signal: AbortSignal, priorityBase: number, spent?: (usage: Usage) => void): Promise<Json>;
   startChild?(workflowId: string, input: Json, priorityBase: number): string;
+  /** AI tokens this run and its child runs may still use. */
+  budget?: Budget;
   /** Shared queue for model calls; without it AI steps call the model directly, holding a slot. */
   lane?: ModelLane;
   /** Whether a person is waiting for this run (served first in the lane). Default true. */
@@ -353,6 +356,12 @@ export class RunExecutor {
     into.set(id, addUsage(into.get(id), usage));
   }
 
+  private limited(id: string): AiProvider {
+    const { ai, budget } = this.opts;
+    if (!budget) return ai;
+    return budgeted(ai, budget, () => this.opts.emit({ type: "step.log", nodeId: id, data: { message: "The service didn't say how many tokens it used, so the run's limit can't count this call" } }));
+  }
+
   /** Counts every answer a step gets, including ones it then rejects. */
   private metered(id: string, ai: AiProvider): AiProvider {
     return {
@@ -397,9 +406,10 @@ export class RunExecutor {
       node,
       attempt,
       signal: local.signal,
+      // The budget sits inside the lane, so a call that queued is checked when its turn comes.
       ai: this.metered(node.id, this.opts.lane
         ? lanedProvider(
-            this.opts.ai,
+            this.limited(node.id),
             this.opts.lane,
             () => ({ priority: (this.opts.priorityBase ?? 0) + (this.ranks.get(node.id) ?? 0), interactive: this.opts.interactive ?? true, signal: local.signal }),
             (grant) => {
@@ -415,7 +425,7 @@ export class RunExecutor {
               if (!this.laneWait.has(node.id)) this.laneWait.set(node.id, 0);
             },
           )
-        : this.opts.ai),
+        : this.limited(node.id)),
       memory: this.memory,
       files: this.opts.files ?? {},
       log: (message) => this.opts.emit({ type: "step.log", nodeId: node.id, data: { message } }),

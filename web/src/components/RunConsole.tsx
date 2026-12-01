@@ -35,7 +35,7 @@ export const RUN_STATUS_TEXT: Record<string, string> = {
 function origin(r: RunSummary): string {
   if (r.forkedFrom) return `Re-run from ${r.forkedFrom.nodeId}`;
   if (r.parentRunId) return "Child of a map step";
-  return { manual: "Started by hand", webhook: "Webhook", schedule: "Schedule", fork: "Re-run", map: "Map child" }[r.trigger] ?? r.trigger;
+  return { manual: "Started by hand", webhook: "Webhook", schedule: "Schedule", fork: "Re-run", map: "Map child", check: "Test run" }[r.trigger] ?? r.trigger;
 }
 
 /** Clock time of an event, to the second. */
@@ -108,6 +108,7 @@ interface Props {
   onSelectStep: (id: string) => void;
   onLocate: (id: string) => void;
   onFork: (nodeId: string) => void;
+  onExplain: (nodeId: string) => void;
   onCancel: () => void;
   onDecide: (nodeId: string, decision: "approve" | "reject", comment: string) => void;
   onClose: () => void;
@@ -331,7 +332,7 @@ function Timeline({ run, nodes, liveSteps, scrub, maxSeq, onScrub, onLocate, onD
 }
 
 /** Every step's outcome, plus the selected step (or the run's result) beside it. */
-function Overview({ run, nodes, steps, selectedId, live, onSelectStep, onFork }: Props & { run: RunDetail; live: boolean }) {
+function Overview({ run, nodes, steps, selectedId, live, onSelectStep, onFork, onExplain }: Props & { run: RunDetail; live: boolean }) {
   // Steps in the order they first appear in the journal.
   const order = useMemo(() => {
     const seen: string[] = [];
@@ -371,6 +372,11 @@ function Overview({ run, nodes, steps, selectedId, live, onSelectStep, onFork }:
               )}
             </div>
             {view.error && <p className="issue issue-error">{view.error}</p>}
+            {view.status === "failed" && !live && (
+              <Button variant="outline" className="btn justify-self-start" onClick={() => onExplain(selected.id)} title="Sends this step's settings, its error and what it was given to your AI model">
+                Why did this fail?
+              </Button>
+            )}
             {view.config !== undefined && view.config !== null && (
               <>
                 <h4>Resolved inputs</h4>

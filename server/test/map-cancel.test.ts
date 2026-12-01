@@ -28,14 +28,22 @@ async function runParent(items: string[], concurrency: number, check: (app: App,
     });
     const out = await app.manager.waitFor(app.manager.start({ workflowId: "wf", input: { items: items as Json } }).id);
     assert.equal(out.status, "failed");
-    // A child left running would wait for its approval for ever, so look rather than await it.
-    await new Promise((r) => setTimeout(r, 300));
-    // Listed after the pause, so a child started late is counted too.
+    await settled(app);
+    // Listed after they settle, so a child started late is counted too.
     const ids = app.runs.listForWorkflow("child", 20).map((r) => r.id);
     check(app, { error: out.error! }, ids);
   } finally {
     await app.close();
   }
+}
+
+/**
+ * Waits until no child run is moving. One left behind would wait for its approval for ever, so
+ * this gives up after a while and lets the assertions say what it found.
+ */
+async function settled(app: App): Promise<void> {
+  const until = Date.now() + 5000;
+  while (Date.now() < until && app.runs.listForWorkflow("child", 20).some((r) => ["queued", "running", "waiting"].includes(r.status))) await new Promise((r) => setTimeout(r, 20));
 }
 
 /** How many child runs ended in each status. */
@@ -67,7 +75,7 @@ test("a failure in another branch cancels the Map step's child runs", { timeout:
     });
     const out = await app.manager.waitFor(app.manager.start({ workflowId: "wf", input: { items: ["a", "b"] } }).id);
     assert.match(out.error!, /boom/);
-    await new Promise((r) => setTimeout(r, 300));
+    await settled(app);
     assert.deepEqual(statuses(app, app.runs.listForWorkflow("child", 20).map((r) => r.id)), { cancelled: 2 });
   } finally {
     await app.close();

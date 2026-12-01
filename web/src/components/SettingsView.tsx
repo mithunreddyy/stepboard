@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { api } from "../api.ts";
+import { AlertsCard } from "./AlertsCard.tsx";
 import type { AiSettings, AiTestResult, Health } from "../types.ts";
 
 const PRESETS = [
@@ -127,7 +128,7 @@ export function SettingsView({ openMenu, health, onChanged }: Props) {
               <CardTitle>
                 <h2>AI service</h2>
               </CardTitle>
-              <CardDescription>Use your own API key when you don't run Ollama. The service bills you for what your workflows send it. Each run report shows the tokens used; drafting workflows or fields and testing a model use some too, which no run shows.</CardDescription>
+              <CardDescription>Use your own API key when you don't run Ollama. The service bills you for what your workflows send it. Each run report shows the tokens used; drafting workflows or fields, testing a model and asking why a step failed use some too, which no run shows.</CardDescription>
             </CardHeader>
             <form onSubmit={(e) => void save(e)}>
               <CardContent className="grid gap-5">
@@ -152,7 +153,7 @@ export function SettingsView({ openMenu, health, onChanged }: Props) {
                   <Label htmlFor="ai-key">API key</Label>
                   <Input id="ai-key" className="font-mono" type="password" autoComplete="new-password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} spellCheck={false} placeholder={saved?.source === "saved" && saved.keyTail ? `Saved, ends in ${saved.keyTail}` : ""} />
                   <p className="text-xs text-muted-foreground">
-                    Stored unencrypted in StepBoard's database on this machine, and never shown again.
+                    Stored encrypted in StepBoard's database on this machine, and never shown again.
                     {current.keys && (
                       <>
                         {" "}
@@ -207,6 +208,7 @@ export function SettingsView({ openMenu, health, onChanged }: Props) {
               </CardFooter>
             </form>
           </Card>
+          <AlertsCard />
         </BlurFade>
       </div>
     </section>

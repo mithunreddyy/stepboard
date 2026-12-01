@@ -102,21 +102,34 @@ const MIGRATIONS: string[] = [
   ALTER TABLE step_cache ADD COLUMN used_at TEXT;
   CREATE INDEX runs_by_parent ON runs (parent_run_id);
   `,
+  // 8: earlier states of a workflow's graph, so a bad edit can be taken back after a reload.
+  `
+  CREATE TABLE workflow_versions (workflow_id TEXT NOT NULL, version INTEGER NOT NULL, graph TEXT NOT NULL, saved_at TEXT NOT NULL, PRIMARY KEY (workflow_id, version));
+  `,
+  // 9: saved inputs and outputs to run a workflow against after changing it.
+  `
+  CREATE TABLE workflow_checks (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, name TEXT NOT NULL, input TEXT NOT NULL, expected TEXT NOT NULL, created_at TEXT NOT NULL);
+  `,
 ];
 
-/** Opens (creating if needed) the database file and brings the schema up to date. */
-export function openDatabase(path: string): DatabaseSync {
+/**
+ * Opens (creating if needed) the database file and brings the schema up to date.
+ * `beforeUpgrade` is called first when an existing database is about to be changed.
+ */
+export function openDatabase(path: string, beforeUpgrade?: (db: DatabaseSync) => void): DatabaseSync {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
+  const version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+  if (version > 0 && version < MIGRATIONS.length) beforeUpgrade?.(db);
   migrate(db);
   return db;
 }
 
 /** Applies pending migrations inside a transaction each. */
-export function migrate(db: DatabaseSync): void {
+export function migrate(db: DatabaseSync, to = MIGRATIONS.length): void {
   const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  for (let v = row.user_version; v < MIGRATIONS.length; v++) {
+  for (let v = row.user_version; v < to; v++) {
     db.exec("BEGIN");
     try {
       db.exec(MIGRATIONS[v]!);

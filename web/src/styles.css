@@ -2308,8 +2308,9 @@ button.journal-text[aria-expanded="true"] svg {
 }
 
 @media (max-width: 767px) {
-  .board-top { flex-wrap: nowrap; align-items: flex-start; }
-  .board-top .island-title { flex: 1 1 0; min-width: 0; }
+  /* The actions drop to their own line rather than squeeze the workflow's name to a few letters. */
+  .board-top { flex-wrap: wrap; align-items: flex-start; }
+  .board-top .island-title { flex: 1 1 260px; min-width: 0; }
   .secret-actions, .secret-row .row { justify-content: flex-start; margin-left: 0; }
 }
 
@@ -2322,4 +2323,9 @@ button.journal-text[aria-expanded="true"] svg {
   .console-run { flex-wrap: wrap; }
 }
 
+}
+
+/* Overview rows are tapped to inspect a failed step, so they are finger sized on touch screens. */
+@media (max-width: 767px), (pointer: coarse) {
+  .timeline-row { min-height: 44px; }
 }

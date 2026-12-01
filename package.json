@@ -5,6 +5,8 @@
   "description": "A local, zero-cost workflow board with critical-path scheduling, incremental replay and local AI models.",
   "type": "module",
   "scripts": {
+    "backup": "npm --prefix server run backup",
+    "restore": "npm --prefix server run restore --",
     "dev": "node scripts/dev.mjs",
     "start": "npm --prefix web run build && node server/src/index.ts",
     "test": "npm --prefix server test",

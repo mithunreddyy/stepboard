@@ -14,7 +14,8 @@
  *    effects cannot be confirmed, so they are not replayed automatically).
  *  - Child runs for `map` fan-out.
  */
-import { totalUsage, type Usage } from "../engine/usage.ts";
+import { totalUsage, type Usage, callUsage } from "../engine/usage.ts";
+import { Budget } from "../engine/budget.ts";
 import { randomUUID } from "node:crypto";
 import type { AiProvider } from "../ai/provider.ts";
 import type { CachedResult } from "../engine/cache.ts";
@@ -79,6 +80,8 @@ export interface StartOptions {
   existingRunId?: string;
   /** Lane priority added to this run's ranks (a Map child gets its parent's Map step rank). */
   priorityBase?: number;
+  /** The token budget of the run that started this one. */
+  budget?: Budget;
 }
 
 /** A run in progress. */
@@ -226,6 +229,13 @@ export class RunManager {
       this.setStatus(run.id, "queued");
     }
 
+    // A resumed run has already spent what its journals say, its children's included.
+    const limit = Number(graph.nodes.find((n) => n.type === "trigger")?.config.tokenLimit);
+    let budget = opts.budget;
+    if (limit > 0) {
+      const past = opts.existingRunId ? callUsage([...this.deps.runs.events(run.id), ...this.deps.runs.descendantEvents(run.id)]) : null;
+      budget = new Budget(limit, opts.budget, past ? past.inputTokens + past.outputTokens : 0);
+    }
     const secrets = this.secrets();
     // A new run (forks included) freezes the current versions; a resumed run reads what it froze.
     const files = this.deps.files && (opts.existingRunId ? this.deps.files.frozen(run.id) : this.deps.files.freeze(run.id, graph.files ?? []));
@@ -251,10 +261,11 @@ export class RunManager {
       lane: this.deps.lane,
       interactive: this.isInteractive(run),
       priorityBase: opts.priorityBase ?? 0,
-      runChild: (workflowId, input, signal, priorityBase, spent) => this.runChild(run.id, workflowId, input, signal, run.model, priorityBase, spent),
+      budget,
+      runChild: (workflowId, input, signal, priorityBase, spent) => this.runChild(run.id, workflowId, input, signal, run.model, priorityBase, spent, budget),
       startChild: (workflowId, input, priorityBase) => {
         this.checkDepth(run.id);
-        return this.start({ workflowId, input, trigger: "map", parentRunId: run.id, model: run.model, priorityBase }).id;
+        return this.start({ workflowId, input, trigger: "map", parentRunId: run.id, model: run.model, priorityBase, budget }).id;
       },
       waitForApproval: (nodeId, message, details, signal) => this.waitForApproval(run, nodeId, message, details, signal),
     });
@@ -302,11 +313,11 @@ export class RunManager {
   }
 
   /** Starts a child run for `map` and propagates cancellation; rejects if the child does not succeed. */
-  private async runChild(parentRunId: string, workflowId: string, input: Json, signal: AbortSignal, model: string | null, priorityBase = 0, spent?: (usage: Usage) => void): Promise<Json> {
+  private async runChild(parentRunId: string, workflowId: string, input: Json, signal: AbortSignal, model: string | null, priorityBase = 0, spent?: (usage: Usage) => void, budget?: Budget): Promise<Json> {
     // A listener added to an aborted signal never fires, so a child started now could not be cancelled.
     if (signal.aborted) throw signal.reason;
     this.checkDepth(parentRunId);
-    const child = this.start({ workflowId, input, trigger: "map", parentRunId, model, priorityBase });
+    const child = this.start({ workflowId, input, trigger: "map", parentRunId, model, priorityBase, budget });
     /** Cancels the child when the parent is aborted. */
     const onAbort = () => this.active.get(child.id)?.executor.cancel();
     signal.addEventListener("abort", onAbort, { once: true });
@@ -326,7 +337,7 @@ export class RunManager {
   private isInteractive(run: RunRecord): boolean {
     let root: { trigger: string; parentRunId: string | null } | undefined = run;
     for (let i = 0; i < 20 && root?.parentRunId; i++) root = this.deps.runs.get(root.parentRunId) ?? undefined;
-    return root?.trigger === "manual" || root?.trigger === "fork";
+    return root?.trigger === "manual" || root?.trigger === "fork" || root?.trigger === "check";
   }
 
   /** Workflows can map into each other (A maps B maps A); cap the nesting instead of recursing forever. */

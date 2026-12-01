@@ -16,6 +16,7 @@
  *   GET    /api/runs/:id                       run + journal
  *   POST   /api/runs/:id/cancel                cancel
  *   POST   /api/runs/:id/fork                  smart fork {nodeId, input?, useCache?, model?} (model defaults to the source run's)
+ *   POST   /api/runs/:id/explain               ask the model why a step failed {nodeId}
  *   POST   /api/runs/:id/approvals/:nodeId     decide {decision, comment?}
  *   GET    /api/approvals?status=pending       inbox
  *   POST   /api/compose                        AI Composer {description, model?, save?, files?}
@@ -30,11 +31,22 @@
  *   DELETE /api/files/:name                    delete
  *   GET    /api/files/:name/download           original bytes
  *   POST   /api/files/draft-schema             propose Read file fields {description, file?, model?}
+ *   GET    /api/workflows/:id/checks           saved tests; POST {runId, name?} adds one
+ *   POST   /api/workflows/:id/checks/:id/run    run one and report what differs
+ *   GET    /api/spend                          time and AI tokens by workflow and step
+ *   GET    /api/workflows/:id/export            the workflow as a file
+ *   POST   /api/workflows/import                add a workflow from such a file
+ *   GET    /api/workflows/:id/versions          earlier graphs, with what changed since
+ *   POST   /api/workflows/:id/versions/:version/restore
  *   POST   /hooks/:workflowId[?wait=1]         webhook trigger
  */
+import { exportWorkflow, graphChanges } from "../engine/share.ts";
+import { explainFailure } from "../ai/explain.ts";
+import { differences, type CheckRepo } from "../runs/checks.ts";
+import type { WorkflowSpend } from "../db/spend.ts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import { composeWorkflow, filePreview } from "../ai/composer.ts";
+import { composeWorkflow, filePreview, canDryRun } from "../ai/composer.ts";
 import { OpenAICompatibleProvider, type AiProvider } from "../ai/provider.ts";
 import { validateGraph } from "../engine/graph.ts";
 import { autoLayout } from "../engine/layout.ts";
@@ -56,6 +68,9 @@ import { HttpError, Router, type Request } from "./router.ts";
 
 /** Dependencies of the API layer. */
 export interface ApiDeps {
+  checks: CheckRepo;
+  spend(): WorkflowSpend[];
+  spend(): WorkflowSpend[];
   workflows: WorkflowRepo;
   runs: RunRepo;
   approvals: ApprovalRepo;
@@ -282,6 +297,83 @@ export function createApi(d: ApiDeps): Router {
     return changed(d.workflows.create({ name: `${wf.name} (copy)`, description: wf.description, graph: wf.graph }));
   });
 
+  /** Tests run the workflow for real, so only one that changes nothing outside may have them. */
+  const testable = (id: string) => {
+    const wf = d.workflows.get(id);
+    if (!wf) throw new HttpError(404, "Workflow not found");
+    return { wf, allowed: canDryRun(wf.graph, true) };
+  };
+
+  r.on("GET", "/api/workflows/:id/checks", (req) => {
+    const { wf, allowed } = testable(req.params.id!);
+    return { allowed, checks: d.checks.list(wf.id) };
+  });
+
+  r.on("POST", "/api/workflows/:id/checks", (req) => {
+    const { wf, allowed } = testable(req.params.id!);
+    const b = obj(req.body);
+    const run = d.runs.get(String(b.runId ?? ""));
+    if (!allowed) throw new HttpError(409, "This workflow has steps that change things outside it, so it can't be tested");
+    if (!run || run.workflowId !== wf.id || run.status !== "succeeded") throw new HttpError(409, "Save a test from a run of this workflow that succeeded");
+    return d.checks.add(wf.id, String(b.name || `Run of ${run.startedAt.slice(0, 10)}`).slice(0, 80), run.input, run.output);
+  });
+
+  r.on("DELETE", "/api/workflows/:id/checks/:checkId", (req) => ({ deleted: d.checks.delete(req.params.id!, req.params.checkId!) }));
+
+  r.on("POST", "/api/workflows/:id/checks/:checkId/run", async (req) => {
+    const { wf, allowed } = testable(req.params.id!);
+    const check = d.checks.list(wf.id).find((c) => c.id === req.params.checkId);
+    if (!check) throw new HttpError(404, "Test not found");
+    if (!allowed) throw new HttpError(409, "This workflow now has steps that change things outside it, so its tests don't run");
+    // Without the cache, so a changed or drifting model shows up.
+    const run = d.manager.start({ workflowId: wf.id, input: check.input, trigger: "check", useCache: false });
+    const outcome = await d.manager.waitFor(run.id);
+    return {
+      runId: run.id,
+      status: outcome.status,
+      error: outcome.error ?? null,
+      differences: outcome.status === "succeeded" ? differences(check.expected, outcome.output) : [],
+      usesModel: wf.graph.nodes.some((n) => d.registry.get(n.type)?.usesModel),
+    };
+  });
+
+  r.on("GET", "/api/spend", () => d.spend());
+
+  r.on("GET", "/api/workflows/:id/export", (req) => {
+    const wf = d.workflows.get(req.params.id!);
+    if (!wf) throw new HttpError(404, "Workflow not found");
+    return exportWorkflow(wf, d.secrets?.all() ?? {});
+  });
+
+  r.on("POST", "/api/workflows/import", (req) => {
+    const b = obj(req.body);
+    if (typeof b.name !== "string" || !b.name.trim()) throw new HttpError(400, "This file isn't a workflow: it has no name");
+    const graph = asGraph(b.graph);
+    const wanted = typeof b.id === "string" && /^[\w-]{1,64}$/.test(b.id) && !d.workflows.get(b.id) ? b.id : undefined;
+    let wf = d.workflows.create({ id: wanted, name: b.name.trim(), description: String(b.description ?? ""), graph });
+    // Something that starts by itself waits to be switched on, so a file can't act just by arriving.
+    const trigger = graph.nodes.find((n) => n.type === "trigger")?.config.kind;
+    const off = b.enabled === false || (!!trigger && trigger !== "manual");
+    if (off) wf = d.workflows.update(wf.id, { enabled: false });
+    changed(wf);
+    const warnings = check(graph).filter((i) => i.level === "error").map((i) => i.message);
+    for (const n of graph.nodes) if (n.type === "map" && n.config.workflowId && !d.workflows.get(String(n.config.workflowId))) warnings.push(`'${n.name}' runs a workflow that isn't here (${String(n.config.workflowId)})`);
+    if (off && trigger && trigger !== "manual") warnings.push("Its trigger is switched off. Turn it on once you have read its steps.");
+    return { workflow: wf, warnings };
+  });
+
+  r.on("GET", "/api/workflows/:id/versions", (req) => {
+    const wf = d.workflows.get(req.params.id!);
+    if (!wf) throw new HttpError(404, "Workflow not found");
+    return d.workflows.versions(wf.id).map((v) => ({ version: v.version, savedAt: v.savedAt, steps: v.graph.nodes.length, ...graphChanges(v.graph, wf.graph) }));
+  });
+
+  r.on("POST", "/api/workflows/:id/versions/:version/restore", (req) => {
+    const wf = d.workflows.restoreVersion(req.params.id!, Number(req.params.version));
+    changed(wf);
+    return { ...wf, issues: check(wf.graph) };
+  });
+
   r.on("POST", "/api/workflows/:id/validate", (req) => {
     const b = obj(req.body);
     const graph = b.graph ? asGraph(b.graph) : d.workflows.get(req.params.id!)?.graph;
@@ -310,6 +402,22 @@ export function createApi(d: ApiDeps): Router {
   r.on("POST", "/api/runs/:id/cancel", (req) => {
     d.manager.cancel(req.params.id!);
     return { ok: true };
+  });
+
+  r.on("POST", "/api/runs/:id/explain", async (req) => {
+    const nodeId = String(obj(req.body).nodeId ?? "");
+    const run = d.runs.get(req.params.id!);
+    if (!run) throw new HttpError(404, "Run not found");
+    const events = d.runs.events(run.id);
+    const node = run.graph.nodes.find((n) => n.id === nodeId);
+    const def = node && d.registry.get(node.type);
+    if (!node || !def || !events.some((e) => e.type === "step.failed" && e.nodeId === nodeId && !e.data?.cancelled)) throw new HttpError(409, "That step didn't fail in this run");
+    const model = d.composerModel && (await d.ai.listModels()).includes(d.composerModel) ? d.composerModel : undefined;
+    try {
+      return await explainFailure({ graph: run.graph, node, def, events, ai: d.composerAi ?? d.ai, model, signal: AbortSignal.timeout(120_000) });
+    } catch (err) {
+      throw new HttpError(502, (err as Error).message);
+    }
   });
 
   r.on("POST", "/api/runs/:id/fork", (req) => {
