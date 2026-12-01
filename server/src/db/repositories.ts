@@ -214,6 +214,14 @@ export class RunRepo {
   }
 
   /** Journal of a run in order, optionally only events after `afterSeq`. */
+  /** The journals of every run this one started, directly or further down. */
+  descendantEvents(runId: string): RunEvent[] {
+    const rows = this.db
+      .prepare("WITH RECURSIVE tree(id) AS (SELECT id FROM runs WHERE parent_run_id = ? UNION SELECT r.id FROM runs r JOIN tree t ON r.parent_run_id = t.id) SELECT id FROM tree")
+      .all(runId) as { id: string }[];
+    return rows.flatMap((r) => this.events(r.id));
+  }
+
   events(runId: string, afterSeq = 0): RunEvent[] {
     const rows = this.db.prepare("SELECT * FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq").all(runId, afterSeq) as Record<string, unknown>[];
     return rows.map((r) => ({
@@ -249,13 +257,13 @@ export class SqliteStepCache implements StepCache {
   get(key: string): CachedResult | undefined {
     const r = this.db.prepare("SELECT result FROM step_cache WHERE key = ?").get(key) as { result: string } | undefined;
     if (!r) return undefined;
-    this.db.prepare("UPDATE step_cache SET hits = hits + 1 WHERE key = ?").run(key);
+    this.db.prepare("UPDATE step_cache SET hits = hits + 1, used_at = ? WHERE key = ?").run(now(), key);
     return parse<CachedResult>(r.result, { output: null });
   }
 
   /** Stores (or replaces) a result. */
   set(key: string, value: CachedResult): void {
-    this.db.prepare("INSERT OR REPLACE INTO step_cache (key, result, created_at, hits) VALUES (?, ?, ?, 0)").run(key, JSON.stringify(value), now());
+    this.db.prepare("INSERT OR REPLACE INTO step_cache (key, result, created_at, hits, used_at) VALUES (?, ?, ?, 0, ?)").run(key, JSON.stringify(value), now(), now());
   }
 
   /** Totals for the insights panel. */
@@ -410,6 +418,8 @@ export interface AiSettings {
   baseUrl: string;
   model: string;
   apiKey: string;
+  /** Requests sent to the service at once. */
+  slots?: number;
 }
 
 /** Settings changed from the board. */

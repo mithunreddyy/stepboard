@@ -35,6 +35,7 @@ export function SettingsView({ openMenu, health, onChanged }: Props) {
   const [baseUrl, setBaseUrl] = useState(PRESETS[0]!.url);
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
+  const [slots, setSlots] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState<"load" | "save" | null>(null);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -46,6 +47,7 @@ export function SettingsView({ openMenu, health, onChanged }: Props) {
     if (s.source !== "saved") return;
     setBaseUrl(s.baseUrl);
     setModel(s.model);
+    setSlots(String(s.slots ?? ""));
     setPreset(PRESETS.find((p) => p.url === s.baseUrl)?.id ?? "custom");
   }, []);
 
@@ -58,10 +60,11 @@ export function SettingsView({ openMenu, health, onChanged }: Props) {
     setBaseUrl(PRESETS.find((p) => p.id === id)!.url);
     setModel("");
     setModels([]);
+    setSlots("");
     setResult(null);
   };
 
-  const form = () => ({ baseUrl, apiKey, model });
+  const form = () => ({ baseUrl, apiKey, model, slots });
 
   /** Without a model: lists them. With one: also sends it a one-word message. */
   const test = async () => {
@@ -124,7 +127,7 @@ export function SettingsView({ openMenu, health, onChanged }: Props) {
               <CardTitle>
                 <h2>AI service</h2>
               </CardTitle>
-              <CardDescription>Use your own API key when you don't run Ollama. The service bills you for what your workflows send it.</CardDescription>
+              <CardDescription>Use your own API key when you don't run Ollama. The service bills you for what your workflows send it. Each run report shows the tokens used; drafting workflows or fields and testing a model use some too, which no run shows.</CardDescription>
             </CardHeader>
             <form onSubmit={(e) => void save(e)}>
               <CardContent className="grid gap-5">
@@ -174,6 +177,13 @@ export function SettingsView({ openMenu, health, onChanged }: Props) {
                   ) : (
                     <Input id="ai-model" className="font-mono" value={model} onChange={(e) => setModel(e.target.value)} placeholder="Model id" spellCheck={false} />
                   )}
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="ai-slots">Requests at once</Label>
+                  <Input id="ai-slots" type="number" min={1} max={16} inputMode="numeric" value={slots} onChange={(e) => setSlots(e.target.value)} placeholder="Auto" aria-describedby="ai-slots-help" />
+                  <p id="ai-slots-help" className="text-xs text-muted-foreground">
+                    Auto is 4 for a hosted service and 1 for this machine. If the service says it is busy, StepBoard sends fewer for a while.
+                  </p>
                 </div>
                 {result && (
                   <Alert variant={result.ok ? "default" : "destructive"} role={result.ok ? "status" : "alert"}>

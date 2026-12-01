@@ -4,6 +4,7 @@
  * never reinterpreted.
  */
 import type { Json, RunEvent, RunStatus, WorkflowGraph } from "../engine/types.ts";
+import { callUsage, formatCost, formatTokens, shortTokens, totalUsage, usageOf } from "../engine/usage.ts";
 
 /**
  * The run fields a report reads. Declared here rather than imported from the database layer so
@@ -43,6 +44,8 @@ export interface StepRow {
   status: "done" | "failed" | "skipped" | "waiting" | "running" | "pending";
   durationMs: number | null;
   reused: "cache" | "earlier run" | null;
+  /** Tokens this step (and its child runs) used, when reported. */
+  ai?: string | null;
   error: string | null;
 }
 export interface Report {
@@ -155,12 +158,14 @@ function stepRows(run: ReportRun, events: RunEvent[]): StepRow[] {
       status,
       durationMs: started && end ? Date.parse(end.ts) - Date.parse(started.ts) : null,
       reused: data.cached ? "cache" : data.seeded ? "earlier run" : null,
+      // A step that stopped early may not have seen all its child runs finish.
+      ai: totalUsage(end ? [end] : []) ? `${run.status !== "succeeded" && data.childUsage ? "at least " : ""}${shortTokens(usageOf(end)!)}` : null,
       error: failed ? cell((failed.data as Record<string, unknown> | undefined)?.error) || "Failed" : null,
     };
   });
 }
 
-export function buildReport(run: ReportRun, events: RunEvent[], workflowName: string, opts: { maxRows?: number } = {}): Report {
+export function buildReport(run: ReportRun, events: RunEvent[], workflowName: string, opts: { maxRows?: number; childEvents?: RunEvent[] } = {}): Report {
   const finished = FINISHED.has(run.status);
   const meta: [string, string][] = [
     ["Workflow", workflowName],
@@ -171,6 +176,13 @@ export function buildReport(run: ReportRun, events: RunEvent[], workflowName: st
   ];
   if (run.finishedAt) meta.push(["Finished", stamp(run.finishedAt)], ["Duration", formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt))]);
   meta.push(["AI model", run.model ?? "server default"]);
+  // With the child runs' journals the total is complete, however the parent ended.
+  const spent = opts.childEvents ? callUsage([...events, ...opts.childEvents]) : totalUsage(events);
+  if (spent) {
+    meta.push(["AI usage", formatTokens(spent)]);
+    const cost = formatCost(spent);
+    if (cost) meta.push(["AI cost reported by the service", cost]);
+  }
   if (run.forkedFrom) meta.push(["Re-run of", `${run.forkedFrom.runId}, from step ${run.forkedFrom.nodeId}`]);
   const read = events.find((e) => e.type === "run.started")?.data?.files;
   const files = Array.isArray(read) ? read.flatMap((f) => (f && typeof f === "object" && !Array.isArray(f) && typeof f.name === "string" && typeof f.hash === "string" ? [{ name: f.name, hash: f.hash }] : [])) : [];

@@ -29,7 +29,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export const api = {
   health: () => request<Health>("GET", "/api/health"),
   aiSettings: () => request<AiSettings>("GET", "/api/settings/ai"),
-  saveAi: (body: { baseUrl: string; apiKey: string; model: string }) => request<AiSettings>("PUT", "/api/settings/ai", body),
+  saveAi: (body: { baseUrl: string; apiKey: string; model: string; slots: string }) => request<AiSettings>("PUT", "/api/settings/ai", body),
   testAi: (body: { baseUrl: string; apiKey: string; model: string }) => request<AiTestResult>("POST", "/api/settings/ai/test", body),
   clearAi: () => request<AiSettings>("DELETE", "/api/settings/ai"),
   steps: () => request<CatalogStep[]>("GET", "/api/steps"),

@@ -97,6 +97,11 @@ const MIGRATIONS: string[] = [
   `
   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `,
+  // 7: what retention needs: when a cached result was last used, and a way to find child runs.
+  `
+  ALTER TABLE step_cache ADD COLUMN used_at TEXT;
+  CREATE INDEX runs_by_parent ON runs (parent_run_id);
+  `,
 ];
 
 /** Opens (creating if needed) the database file and brings the schema up to date. */

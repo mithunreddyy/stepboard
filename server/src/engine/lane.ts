@@ -1,6 +1,7 @@
 /**
  * The model lane: every model request across all runs waits here for one of a few slots (a local
- * model server usually answers one request at a time). Waiting requests are served by urgency:
+ * model server usually answers one request at a time; a hosted service takes several). A "busy"
+ * answer lowers the slots, and successes raise them back to the configured number. Waiting requests are served by urgency:
  * interactive ones (a person is watching) first, then higher priority (remaining work in ms), then
  * arrival. A request waiting longer than `promoteAfterMs` counts as interactive, so automatic work
  * is never starved. Pure: no I/O, injected like the cache and the AI provider.
@@ -23,8 +24,17 @@ export interface LaneGrant {
 
 type Waiter = { req: LaneRequest; seq: number; since: number; ahead: number; grant: (g: LaneGrant) => void; fail: (err: unknown) => void; onAbort?: () => void };
 
+/** Several requests refused together count once. */
+const THROTTLE_COOLDOWN_MS = 2000;
+/** Successes in a row before a lowered lane gets one slot back. */
+const SUCCESSES_PER_SLOT = 5;
+
 export class ModelLane {
-  private capacity: number;
+  /** Slots in use as a limit right now; never above `configured`. */
+  capacity: number;
+  private configured: number;
+  private streak = 0;
+  private throttledAt = Number.NEGATIVE_INFINITY;
   private promoteAfterMs: number;
   private now: () => number;
   private queue: Waiter[] = [];
@@ -32,9 +42,31 @@ export class ModelLane {
   private seq = 0;
 
   constructor(capacity = 1, opts: { promoteAfterMs?: number; now?: () => number } = {}) {
-    this.capacity = Math.max(1, Math.floor(capacity) || 1);
+    this.capacity = this.configured = Math.max(1, Math.floor(capacity) || 1);
     this.promoteAfterMs = opts.promoteAfterMs ?? 60_000;
     this.now = opts.now ?? Date.now;
+  }
+
+  /** Changes the configured slots. Requests already running finish even if there are now fewer. */
+  setCapacity(n: number): void {
+    this.capacity = this.configured = Math.max(1, Math.floor(n) || 1);
+    this.streak = 0;
+    this.dispatch();
+  }
+
+  /** The service said it is busy: send half as many at once. */
+  throttled(): void {
+    this.streak = 0;
+    if (this.now() - this.throttledAt < THROTTLE_COOLDOWN_MS) return;
+    this.throttledAt = this.now();
+    this.capacity = Math.max(1, Math.floor(this.capacity / 2));
+  }
+
+  succeeded(): void {
+    if (this.capacity >= this.configured || ++this.streak < SUCCESSES_PER_SLOT) return;
+    this.streak = 0;
+    this.capacity++;
+    this.dispatch();
   }
 
   get waiting(): number {

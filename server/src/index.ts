@@ -11,17 +11,31 @@
  *   STEPBOARD_AI_URL     OpenAI-compatible base URL (for STEPBOARD_AI=openai), e.g. http://127.0.0.1:8080/v1
  *   STEPBOARD_CONCURRENCY  max concurrent steps per run, default 4
  *   STEPBOARD_MODEL_SLOTS  model requests at once across all runs, default 1
+ *   STEPBOARD_KEEP_RUNS    runs kept per workflow, default 200 (0 keeps all)
+ *   STEPBOARD_KEEP_FAILED  older failed runs also kept per workflow, default 50
+ *   STEPBOARD_CACHE_MB     cached step results kept, default 200 (0 is no limit)
  */
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { providerFromEnv } from "./ai/provider.ts";
 import { createApp } from "./app.ts";
+import { DEFAULT_RETENTION } from "./db/retention.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const port = Number(process.env.PORT ?? 4317);
 const host = process.env.HOST ?? "127.0.0.1";
 const ai = providerFromEnv();
+
+/** A whole number from the environment; anything else keeps the default, since a typo must not delete history. */
+function count(name: string, fallback: number): number {
+  const text = process.env[name]?.trim();
+  if (!text) return fallback;
+  const n = Number(text);
+  if (Number.isInteger(n) && n >= 0) return n;
+  console.warn(`${name} must be a whole number; using ${fallback}`);
+  return fallback;
+}
 
 // Check the port before createApp: it runs crash recovery, which would mark the runs of a server
 // already using this database as interrupted.
@@ -42,6 +56,11 @@ const app = createApp({
   staticDir: join(root, "web", "dist"),
   concurrency: Number(process.env.STEPBOARD_CONCURRENCY ?? 4),
   modelSlots: Number(process.env.STEPBOARD_MODEL_SLOTS ?? 1),
+  retention: {
+    keepRuns: count("STEPBOARD_KEEP_RUNS", DEFAULT_RETENTION.keepRuns),
+    keepFailed: count("STEPBOARD_KEEP_FAILED", DEFAULT_RETENTION.keepFailed),
+    cacheBytes: count("STEPBOARD_CACHE_MB", DEFAULT_RETENTION.cacheBytes / 1e6) * 1e6,
+  },
   composerModel: process.env.STEPBOARD_COMPOSER_MODEL ?? "qwen3.5:9b",
 });
 

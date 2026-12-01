@@ -2317,4 +2317,9 @@ button.journal-text[aria-expanded="true"] svg {
 
 .report-list { list-style: disc; }
 
+@media (max-width: 767px) {
+  .console-usage { flex-basis: 100%; }
+  .console-run { flex-wrap: wrap; }
+}
+
 }

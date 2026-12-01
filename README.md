@@ -45,6 +45,38 @@ what your workflows send it.
   HTTP is allowed to this machine).
 - A key saved in Settings overrides the environment variables below. **Remove key** goes back.
 
+## What is kept
+
+Shortly after starting, and then hourly, StepBoard deletes runs beyond the limits below, together
+with their events, approvals and child runs. Runs that are queued, running or waiting for approval
+are never deleted. Child runs (from Map and Call workflow steps) are kept and deleted with their
+parent, so a child workflow can list more runs than the limit, and a run is kept while any of its
+child runs is waiting. Freed space is reused, so the database file levels off rather than shrinking.
+
+## Code steps
+
+Code steps run on worker threads, one fewer than your processor cores, each limited to 256 MB.
+A step that passes its timeout is stopped even if it is looping, without stalling anything else.
+This is not a security boundary: only run workflows you trust.
+
+## When a Map item fails
+
+The Map step fails, the child runs still going are cancelled with their pending approvals, and no
+further items start. Work a child had already done, such as a sent request, is not undone. With
+**Wait for the runs** off, child runs carry on by themselves.
+
+## What a run spent
+
+Each run report shows the tokens its AI steps used, per step and in total, as the model service
+reported them, and the run console shows the total. A report's total includes every child run (Map
+and Call workflow), however the parent ended. The console and the per-step figures count only child
+runs the step saw finish, so the console says "at least" when a fan-out stopped early. Cached and reused results
+count as nothing.
+
+Cost appears only when the service sends one with its answer (OpenRouter does, in its credits);
+StepBoard keeps no price list. The Composer, Draft fields and Test this model also use tokens that
+no run shows, and a request that is cut off before answering may still be billed.
+
 ## When a step fails
 
 - Busy (429), server errors and lost connections are retried twice, honoring `Retry-After`, for AI
@@ -94,7 +126,10 @@ own model, including steps inside Map child runs, and is shown on the run. Witho
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama server |
 | `STEPBOARD_AI_URL` | `http://127.0.0.1:8080/v1` | Base URL when `STEPBOARD_AI=openai` |
 | `STEPBOARD_CONCURRENCY` | `4` | Steps running at once per run (not counting steps waiting for the model) |
-| `STEPBOARD_MODEL_SLOTS` | `1` | Model requests at once across all runs; match `OLLAMA_NUM_PARALLEL` |
+| `STEPBOARD_MODEL_SLOTS` | `1` | Model requests at once across all runs; match `OLLAMA_NUM_PARALLEL`. A service saved in Settings has its own number |
+| `STEPBOARD_KEEP_RUNS` | `200` | Newest runs kept per workflow; `0` keeps all |
+| `STEPBOARD_KEEP_FAILED` | `50` | The newest failed or interrupted runs, kept even when older than the limit above |
+| `STEPBOARD_CACHE_MB` | `200` | Cached step results kept, least recently used dropped first; `0` is no limit |
 
 ## Triggers
 
@@ -254,7 +289,7 @@ Ollama.
 
 ## Limits
 
-- Single user, local only. Code steps run in `node:vm`, which is not a security boundary. Only
+- Single user, local only. Code steps run in `node:vm` on worker threads, which is not a security boundary. Only
   run workflows you trust, and keep the server on 127.0.0.1. The API refuses state-changing
   requests from other websites' pages (Origin check), but it has no login.
 - No third-party app connectors or OAuth. HTTP steps cover APIs you can call with a URL and

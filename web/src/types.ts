@@ -96,6 +96,7 @@ export interface AiSettings {
   source: "saved" | "environment";
   baseUrl: string;
   model: string;
+  slots: number | null;
   keyTail: string;
 }
 

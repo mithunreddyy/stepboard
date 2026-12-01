@@ -21,6 +21,7 @@ import type { AiProvider } from "../ai/provider.ts";
 import type { ModelLane } from "./lane.ts";
 import { cacheKey, type CachedResult, type StepCache } from "./cache.ts";
 import type { StepError } from "./step-error.ts";
+import { addUsage, oneCall, type Usage } from "./usage.ts";
 import { indexGraph, liveWeight, upwardRanks, validateGraph, type GraphIndex } from "./graph.ts";
 import { MaxHeap } from "./heap.ts";
 import { containsSecret } from "./redact.ts";
@@ -56,7 +57,7 @@ export interface ExecutorOptions {
   stepTimeoutMs?: number;
   /** Pre-known results (fork / recovery). */
   seed?: ReadonlyMap<string, CachedResult>;
-  runChild?(workflowId: string, input: Json, signal: AbortSignal, priorityBase: number): Promise<Json>;
+  runChild?(workflowId: string, input: Json, signal: AbortSignal, priorityBase: number, spent?: (usage: Usage) => void): Promise<Json>;
   startChild?(workflowId: string, input: Json, priorityBase: number): string;
   /** Shared queue for model calls; without it AI steps call the model directly, holding a slot. */
   lane?: ModelLane;
@@ -142,6 +143,9 @@ export class RunExecutor {
   private launchedAt = new Map<string, number>();
   /** Total time each step has waited for the model lane, and when its current wait began. */
   private laneWait = new Map<string, number>();
+  /** What each step's own model calls spent across attempts, and what its child runs reported. */
+  private usage = new Map<string, Usage>();
+  private childUsage = new Map<string, Usage>();
   private laneWaitingSince = new Map<string, number>();
   private seq = 0;
   private slotHolders = new Set<string>();
@@ -242,7 +246,7 @@ export class RunExecutor {
     const def = this.opts.registry.get(node.type)!;
     if (err instanceof CancelledError || this.abort.signal.aborted) {
       this.status.set(node.id, "cancelled");
-      this.opts.emit({ type: "step.failed", nodeId: node.id, data: { error: "Cancelled", cancelled: true } });
+      this.opts.emit({ type: "step.failed", nodeId: node.id, data: { error: "Cancelled", cancelled: true, ...this.usageMeta(node.id) } });
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -252,7 +256,7 @@ export class RunExecutor {
       return;
     }
     this.status.set(node.id, "failed");
-    this.opts.emit({ type: "step.failed", nodeId: node.id, data: { error: message, durationMs: Date.now() - started } });
+    this.opts.emit({ type: "step.failed", nodeId: node.id, data: { error: message, durationMs: Date.now() - started, ...this.usageMeta(node.id) } });
     this.failure = `Step '${node.name}' failed: ${message}`;
     this.heap.clear();
     this.abort.abort(new CancelledError());
@@ -336,7 +340,31 @@ export class RunExecutor {
 
   /** `laneWaitMs` for steps that used the model lane. */
   private laneMeta(id: string): JsonObject {
-    return this.laneWait.has(id) ? { laneWaitMs: this.laneWait.get(id)! } : {};
+    return { ...(this.laneWait.has(id) ? { laneWaitMs: this.laneWait.get(id)! } : {}), ...this.usageMeta(id) };
+  }
+
+  private usageMeta(id: string): JsonObject {
+    const usage = this.usage.get(id);
+    const childUsage = this.childUsage.get(id);
+    return { ...(usage ? { usage } : {}), ...(childUsage ? { childUsage } : {}) };
+  }
+
+  private spend(into: Map<string, Usage>, id: string, usage: Usage): void {
+    into.set(id, addUsage(into.get(id), usage));
+  }
+
+  /** Counts every answer a step gets, including ones it then rejects. */
+  private metered(id: string, ai: AiProvider): AiProvider {
+    return {
+      name: ai.name,
+      defaultModel: ai.defaultModel,
+      listModels: () => ai.listModels(),
+      chat: async (req) => {
+        const answer = await ai.chat(req);
+        this.spend(this.usage, id, oneCall(answer.usage));
+        return answer;
+      },
+    };
   }
 
   /** Whether a ready step's result is already cached (it will finish at once). */
@@ -369,7 +397,7 @@ export class RunExecutor {
       node,
       attempt,
       signal: local.signal,
-      ai: this.opts.lane
+      ai: this.metered(node.id, this.opts.lane
         ? lanedProvider(
             this.opts.ai,
             this.opts.lane,
@@ -387,7 +415,7 @@ export class RunExecutor {
               if (!this.laneWait.has(node.id)) this.laneWait.set(node.id, 0);
             },
           )
-        : this.opts.ai,
+        : this.opts.ai),
       memory: this.memory,
       files: this.opts.files ?? {},
       log: (message) => this.opts.emit({ type: "step.log", nodeId: node.id, data: { message } }),
@@ -398,7 +426,7 @@ export class RunExecutor {
       runChild: (workflowId, input) => {
         if (!this.opts.runChild) throw new Error("Child runs are not available here");
         clearTimeout(timer); // child runs manage their own step timeouts
-        return this.opts.runChild(workflowId, input, local.signal, (this.opts.priorityBase ?? 0) + (this.ranks.get(node.id) ?? 0));
+        return this.opts.runChild(workflowId, input, local.signal, (this.opts.priorityBase ?? 0) + (this.ranks.get(node.id) ?? 0), (u) => this.spend(this.childUsage, node.id, u));
       },
       waitForApproval: async (message, details) => {
         if (!this.opts.waitForApproval) throw new Error("Approvals are not available here");
@@ -413,8 +441,10 @@ export class RunExecutor {
       },
     };
 
+    let succeeded = false;
     try {
       const res = await raceAbort(def.run(config, ctx), local.signal);
+      succeeded = true;
       return { output: toJson(res.output), ...(res.handles ? { handles: res.handles } : {}) };
     } catch (err) {
       if (local.signal.aborted && !this.abort.signal.aborted) throw local.signal.reason;
@@ -422,6 +452,8 @@ export class RunExecutor {
     } finally {
       clearTimeout(timer);
       this.abort.signal.removeEventListener("abort", forward);
+      // Whatever a failed attempt still has going (Map's other child runs) stops with it.
+      if (!succeeded) local.abort(new CancelledError());
     }
   }
 

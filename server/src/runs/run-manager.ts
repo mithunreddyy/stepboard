@@ -14,6 +14,7 @@
  *    effects cannot be confirmed, so they are not replayed automatically).
  *  - Child runs for `map` fan-out.
  */
+import { totalUsage, type Usage } from "../engine/usage.ts";
 import { randomUUID } from "node:crypto";
 import type { AiProvider } from "../ai/provider.ts";
 import type { CachedResult } from "../engine/cache.ts";
@@ -250,7 +251,7 @@ export class RunManager {
       lane: this.deps.lane,
       interactive: this.isInteractive(run),
       priorityBase: opts.priorityBase ?? 0,
-      runChild: (workflowId, input, signal, priorityBase) => this.runChild(run.id, workflowId, input, signal, run.model, priorityBase),
+      runChild: (workflowId, input, signal, priorityBase, spent) => this.runChild(run.id, workflowId, input, signal, run.model, priorityBase, spent),
       startChild: (workflowId, input, priorityBase) => {
         this.checkDepth(run.id);
         return this.start({ workflowId, input, trigger: "map", parentRunId: run.id, model: run.model, priorityBase }).id;
@@ -301,7 +302,9 @@ export class RunManager {
   }
 
   /** Starts a child run for `map` and propagates cancellation; rejects if the child does not succeed. */
-  private async runChild(parentRunId: string, workflowId: string, input: Json, signal: AbortSignal, model: string | null, priorityBase = 0): Promise<Json> {
+  private async runChild(parentRunId: string, workflowId: string, input: Json, signal: AbortSignal, model: string | null, priorityBase = 0, spent?: (usage: Usage) => void): Promise<Json> {
+    // A listener added to an aborted signal never fires, so a child started now could not be cancelled.
+    if (signal.aborted) throw signal.reason;
     this.checkDepth(parentRunId);
     const child = this.start({ workflowId, input, trigger: "map", parentRunId, model, priorityBase });
     /** Cancels the child when the parent is aborted. */
@@ -309,6 +312,9 @@ export class RunManager {
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       const out = await this.waitFor(child.id);
+      // Counted before any failure is raised: a failed child still spent its tokens.
+      const usage = totalUsage(this.deps.runs.events(child.id));
+      if (usage) spent?.(usage);
       if (out.status !== "succeeded") throw new Error(`Child run ${child.id} ${out.status}: ${out.error ?? ""}`);
       return out.output;
     } finally {

@@ -108,12 +108,15 @@ function starterGraph(registry: StepRegistry): WorkflowGraph {
   };
 }
 
+/** A model on this machine answers one request at a time; a hosted service takes several. */
+export const defaultSlots = (baseUrl: string) => (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(baseUrl) ? 1 : 4);
+
 /** What the board may know about the AI setup: never the key itself. */
 function aiSettingsView(d: ApiDeps) {
   const saved = d.settings.ai();
   return saved
-    ? { source: "saved" as const, baseUrl: saved.baseUrl, model: saved.model, keyTail: saved.apiKey.length > 8 ? saved.apiKey.slice(-4) : saved.apiKey ? "set" : "" }
-    : { source: "environment" as const, baseUrl: "", model: d.ai.defaultModel, keyTail: "" };
+    ? { source: "saved" as const, baseUrl: saved.baseUrl, model: saved.model, slots: saved.slots ?? defaultSlots(saved.baseUrl), keyTail: saved.apiKey.length > 8 ? saved.apiKey.slice(-4) : saved.apiKey ? "set" : "" }
+    : { source: "environment" as const, baseUrl: "", model: d.ai.defaultModel, slots: null, keyTail: "" };
 }
 
 /** Reads settings from a request. A stored key is only ever reused for the address it was saved with. */
@@ -135,7 +138,9 @@ function aiSettingsFrom(d: ApiDeps, body: unknown): AiSettings {
     if (saved.baseUrl !== baseUrl) throw new HttpError(400, "Enter the key again for the new address");
     apiKey = saved.apiKey;
   }
-  return { baseUrl, model, apiKey };
+  const slots = b.slots === undefined || b.slots === "" ? (saved?.baseUrl === baseUrl ? saved.slots : undefined) ?? defaultSlots(baseUrl) : Number(b.slots);
+  if (!Number.isInteger(slots) || slots < 1 || slots > 16) throw new HttpError(400, "Requests at once must be a whole number from 1 to 16");
+  return { baseUrl, model, apiKey, slots };
 }
 
 function addAiSettingsRoutes(r: Router, d: ApiDeps): void {
@@ -198,7 +203,7 @@ export function createApi(d: ApiDeps): Router {
   /** The report model; `allRows` lifts the page's 500-row cap for data downloads. */
   const reportOf = (runId: string, allRows = false) => {
     const run = runOf(runId);
-    return buildReport(run, d.runs.events(run.id), d.workflows.get(run.workflowId)?.name ?? run.workflowId, allRows ? { maxRows: Number.POSITIVE_INFINITY } : {});
+    return buildReport(run, d.runs.events(run.id), d.workflows.get(run.workflowId)?.name ?? run.workflowId, { childEvents: d.runs.descendantEvents(run.id), ...(allRows ? { maxRows: Number.POSITIVE_INFINITY } : {}) });
   };
 
   r.on("GET", "/api/runs/:id/report", (req) => reportOf(req.params.id!));

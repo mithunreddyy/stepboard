@@ -86,7 +86,7 @@ export function toLatex(r: Report): string {
     "\\textbf{Step} & \\textbf{Type} & \\textbf{Status} & \\textbf{Time} & \\textbf{Note} \\\\",
     "\\midrule",
     "\\endhead",
-    ...r.steps.map((s) => `{}${escapeLatex(s.name)} &${escapeLatex(s.type)} & ${s.status} & ${s.durationMs === null ? "" : formatDuration(s.durationMs)} & ${escapeLatex(s.error ?? (s.reused ? `reused from ${s.reused}` : ""))} \\\\`),
+    ...r.steps.map((s) => `{}${escapeLatex(s.name)} &${escapeLatex(s.type)} & ${s.status} & ${s.durationMs === null ? "" : formatDuration(s.durationMs)} & ${escapeLatex(s.error ?? [s.reused && `reused from ${s.reused}`, s.ai].filter(Boolean).join(", "))} \\\\`),
     "\\bottomrule",
     "\\end{longtable}",
   ].join("\n");

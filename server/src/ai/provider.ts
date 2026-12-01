@@ -5,6 +5,7 @@
  *    llama.cpp `llama-server`, LM Studio or vLLM.
  *  - `mock`: deterministic canned answers so tests and offline demos work without a model.
  */
+import type { CallUsage } from "../engine/usage.ts";
 import { isTransientStatus, retryAfterMs, StepError } from "../engine/step-error.ts";
 
 /** A single chat request. `json` asks the model for a JSON-only answer. */
@@ -25,6 +26,14 @@ export interface ChatResponse {
   model: string;
   /** Wall-clock milliseconds spent waiting for the model. */
   ms: number;
+  /** Tokens (and cost) as the service reported them; absent when it reported none. */
+  usage?: CallUsage;
+}
+
+/** Usage from a service's figures; anything that isn't a count is treated as not reported. */
+function usage(input: unknown, output: unknown, cost?: unknown): { usage?: CallUsage } {
+  if (typeof input !== "number" || typeof output !== "number") return {};
+  return { usage: { inputTokens: input, outputTokens: output, ...(typeof cost === "number" ? { cost } : {}) } };
 }
 
 /** What every provider implements. */
@@ -66,7 +75,7 @@ export class OllamaProvider implements AiProvider {
       res = await this.post(req, model, false);
     }
     if (!res.ok) throw new StepError(res.status === 404 ? `Ollama doesn't have the model '${model}'. Run: ollama pull ${model}` : `Ollama: ${res.error}`, { status: res.status, transient: isTransientStatus(res.status), permanent: !isTransientStatus(res.status) && res.status < 500 });
-    return { text: res.text, model, ms: Date.now() - t0 };
+    return { text: res.text, model, ms: Date.now() - t0, ...(res.usage ? { usage: res.usage } : {}) };
   }
 
   /** `fetch`, with a message that says how to fix an Ollama that isn't running. */
@@ -80,7 +89,7 @@ export class OllamaProvider implements AiProvider {
   }
 
   /** One /api/chat call; with `useFormat` off, a schema is described in the prompt instead. */
-  private async post(req: ChatRequest, model: string, useFormat: boolean): Promise<{ ok: boolean; status: number; error?: string; text: string }> {
+  private async post(req: ChatRequest, model: string, useFormat: boolean): Promise<{ ok: boolean; status: number; error?: string; text: string; usage?: CallUsage }> {
     const schemaHint = req.schema && !useFormat ? `\n\nThe JSON must match this JSON Schema:\n${JSON.stringify(req.schema)}` : "";
     const messages = [
       ...(req.system ? [{ role: "system", content: req.system }] : []),
@@ -92,9 +101,9 @@ export class OllamaProvider implements AiProvider {
       body: JSON.stringify({ model, messages, stream: false, think: false, ...(useFormat ? { format: req.schema } : {}), options: { temperature: req.temperature ?? 0.2 } }),
       signal: req.signal,
     });
-    const body = (await res.json().catch(() => ({}))) as { message?: { content?: string }; error?: string };
+    const body = (await res.json().catch(() => ({}))) as { message?: { content?: string }; error?: string; prompt_eval_count?: unknown; eval_count?: unknown };
     const ok = res.ok && !body.error;
-    return { ok, status: res.status, ...(ok ? {} : { error: body.error ?? res.statusText }), text: body.message?.content ?? "" };
+    return { ok, status: res.status, ...(ok ? {} : { error: body.error ?? res.statusText }), text: body.message?.content ?? "", ...usage(body.prompt_eval_count, body.eval_count) };
   }
 
   /** Reads installed models from /api/tags. */
@@ -165,8 +174,8 @@ export class OpenAICompatibleProvider implements AiProvider {
     const body = (await send(req.temperature).catch((err: StepError) => {
       if (req.temperature !== undefined && err.status === 400 && /temperature/i.test(err.message)) return send();
       throw err;
-    })) as { choices?: { message?: { content?: string } }[] };
-    return { text: body.choices?.[0]?.message?.content ?? "", model, ms: Date.now() - t0 };
+    })) as { choices?: { message?: { content?: string } }[]; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; cost?: unknown } };
+    return { text: body.choices?.[0]?.message?.content ?? "", model, ms: Date.now() - t0, ...usage(body.usage?.prompt_tokens, body.usage?.completion_tokens, body.usage?.cost) };
   }
 
   /** The service's model ids; throws with the reason when it can't be asked. */

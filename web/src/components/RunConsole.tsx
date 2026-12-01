@@ -8,6 +8,7 @@
  * - Overview: each step's outcome, and the selected step's inputs, output and log with
  *   "Re-run from this step".
  */
+import { formatCost, shortTokens, totalUsage } from "../../../server/src/engine/usage.ts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -120,6 +121,9 @@ export function RunConsole(p: Props) {
   const live = !!run && ["queued", "running", "waiting"].includes(run.status);
   const maxSeq = run?.events.at(-1)?.seq ?? 0;
   const showList = !run || historyOpen;
+  const spent = run ? totalUsage(run.events) : null;
+  // A fan-out that stopped early didn't see all its child runs finish; the report has the full figure.
+  const stoppedEarly = !!run && run.status !== "succeeded" && run.events.some((e) => e.data && "childUsage" in e.data);
 
   return (
     <section className="console" aria-label="Run console">
@@ -141,6 +145,13 @@ export function RunConsole(p: Props) {
               {origin(run)}, {timeAgo(run.startedAt)}
               {run.finishedAt ? `, took ${formatMs(new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime())}` : ""}
             </span>
+            {spent && (
+              <span className="muted console-usage">
+                {stoppedEarly ? "At least " : ""}
+                {shortTokens(spent)}
+                {spent.cost === undefined ? "" : `, service's cost ${formatCost(spent)}`}
+              </span>
+            )}
           </div>
         )}
         {run && !showList && maxSeq > 1 && (

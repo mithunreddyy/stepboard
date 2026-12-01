@@ -103,6 +103,9 @@ function Sections({ list }: { list: Section[] }) {
   );
 }
 
+/** What a step's row says beyond its status. */
+const noteOf = (s: { error: string | null; reused: string | null; ai?: string | null }) => s.error ?? [s.reused && `Reused from ${s.reused}`, s.ai].filter(Boolean).join(", ");
+
 /** The page. */
 export function ReportView({ runId, health, openMenu, toggle }: Props) {
   const [report, setReport] = useState<Report | null>(null);
@@ -214,19 +217,23 @@ export function ReportView({ runId, health, openMenu, toggle }: Props) {
                   <TableHeader>
                     <TableRow>
                       <TableHead scope="col">Step</TableHead>
-                      <TableHead scope="col">Type</TableHead>
+                      <TableHead scope="col" className="max-md:hidden">Type</TableHead>
                       <TableHead scope="col">Status</TableHead>
                       <TableHead scope="col" className="num">
                         Time
                       </TableHead>
-                      <TableHead scope="col">Note</TableHead>
+                      <TableHead scope="col" className="max-md:hidden">Note</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {report.steps.map((s) => (
                       <TableRow key={s.id}>
-                        <TableCell>{s.name}</TableCell>
-                        <TableCell className="mono">{s.type}</TableCell>
+                        <TableCell className="whitespace-normal">
+                          {s.name}
+                          {/* On a phone the note sits under the name instead of off the side. */}
+                          <span className="block break-words text-xs text-muted-foreground md:hidden print:hidden">{noteOf(s)}</span>
+                        </TableCell>
+                        <TableCell className="mono max-md:hidden">{s.type}</TableCell>
                         <TableCell>
                           <span className={`step-status-inline status-${s.status === "running" ? "running" : s.status}`}>
                             <span className="status-dot" aria-hidden />
@@ -234,7 +241,7 @@ export function ReportView({ runId, health, openMenu, toggle }: Props) {
                           </span>
                         </TableCell>
                         <TableCell className="num mono">{s.durationMs === null ? "" : formatMs(s.durationMs)}</TableCell>
-                        <TableCell>{s.error ?? (s.reused ? `Reused from ${s.reused}` : "")}</TableCell>
+                        <TableCell className="whitespace-normal max-md:hidden">{noteOf(s)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>

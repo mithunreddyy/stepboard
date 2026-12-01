@@ -19,7 +19,12 @@ export function lanedProvider(ai: AiProvider, lane: ModelLane, request: () => La
       const grant = await lane.acquire({ ...request(), ...(req.signal ? { signal: req.signal } : {}) });
       try {
         onGrant?.(grant);
-        return await ai.chat(req);
+        const answer = await ai.chat(req);
+        lane.succeeded();
+        return answer;
+      } catch (err) {
+        if ((err as { status?: number }).status === 429) lane.throttled();
+        throw err;
       } finally {
         grant.release();
       }

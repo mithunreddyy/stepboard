@@ -36,7 +36,7 @@ function sections(list: Section[]): string {
 export function toMarkdown(r: Report): string {
   const steps = mdTable(
     ["Step", "Type", "Status", "Time", "Note"],
-    r.steps.map((s) => [s.name, s.type, s.status, s.durationMs === null ? "" : formatDuration(s.durationMs), s.error ?? (s.reused ? `reused from ${s.reused}` : "")]),
+    r.steps.map((s) => [s.name, s.type, s.status, s.durationMs === null ? "" : formatDuration(s.durationMs), s.error ?? [s.reused && `reused from ${s.reused}`, s.ai].filter(Boolean).join(", ")]),
   );
   return [
     `# ${r.title}`,
