@@ -1,4 +1,9 @@
-# StepBoard
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="StepBoard" width="280">
+  </picture>
+</h1>
 
 StepBoard is a workflow board that runs on your own computer. You wire steps on a canvas, run
 them, and watch which paths the run took. Steps can run code, call HTTP APIs, ask an AI model,
@@ -8,6 +13,11 @@ AI steps use [Ollama](https://ollama.com) on your machine by default, so they co
 call. If your computer can't run a model, add your own API key from a hosted service.
 
 It is built for one person per install. There are no logins, so don't put it on a public server.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/board-dark.png">
+  <img src="assets/screenshots/board-light.png" alt="The Feedback triage workflow after a run. The trigger, AI router and draft reply steps are done, the approval step is waiting, and the branch that was not taken is dashed and marked skipped.">
+</picture>
 
 ## Contents
 
@@ -172,6 +182,8 @@ run shows, and a request cut off before answering may still be billed.
 
 ### Reports
 
+![A run report for the Hello, StepBoard example, with a summary table, the result and buttons to download PDF, LaTeX, Markdown or JSON.](assets/screenshots/report.png)
+
 Open a finished run in the Runs panel and choose **Report**. It shows a summary, the result, each
 step's status and time, the input and any errors. Download it as Markdown, JSON, LaTeX, or CSV when
 the result holds a table.
@@ -192,6 +204,8 @@ Tests are offered only for workflows whose steps change nothing outside. Each te
 history, counts toward the runs kept and is included in Time and tokens.
 
 ### Approvals
+
+![The Approvals page with one waiting run: a reply drafted by the AI step, the original report, a comment box and Approve and Reject buttons.](assets/screenshots/approvals.png)
 
 A waiting run shows in **Approvals** and survives a server restart. To get a browser notification,
 turn on **Approval alerts** in Settings. Alerts work only while StepBoard is open in a tab, and some
@@ -441,6 +455,7 @@ server/src/sandbox    code step workers
 web/src               the board
 web/e2e               browser tests
 examples              workflows loaded on first start
+assets                logo and screenshots for this page
 ```
 
 The server has no runtime dependencies. It relies on Node's built-in TypeScript support and
